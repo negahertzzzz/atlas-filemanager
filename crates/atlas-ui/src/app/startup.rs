@@ -547,6 +547,10 @@ impl App {
                 let alive = this
                     .update(cx, |app, cx| {
                         let mut dirty = app.drain_bg_results(cx);
+                        #[cfg(target_os = "linux")]
+                        {
+                            dirty |= app.flush_os_clipboard(cx);
+                        }
                         dirty |= app.tick_ctx_input_blink();
                         dirty |= app.tick_batch_blink(cx);
                         // Drive matching only until this query's snapshot is ready;
@@ -644,6 +648,10 @@ impl App {
             startup_started,
             startup_first_render_logged: false,
             close_after_tab_transfer: false,
+            #[cfg(target_os = "linux")]
+            is_wayland: cx.compositor_name() == "Wayland",
+            #[cfg(target_os = "linux")]
+            os_clipboard_ops: Vec::new(),
             crash_report_sent: false,
             #[cfg(windows)]
             pending_tab_restore,
@@ -730,6 +738,7 @@ impl App {
 
             details_hover: None,
             miller_column_bounds: HashMap::new(),
+            miller_col_widths: HashMap::new(),
             dropzone_selection: Default::default(),
             dropzone_rects: Vec::new(),
             dropzone_bounds: None,
@@ -761,6 +770,7 @@ impl App {
             settings_input: None,
             theme_editor: None,
             theme_fork_error: None,
+            accent_picker: None,
             settings_ui: crate::ui::settings_palette::SettingsUi::default(),
             settings_font_families: None,
             rename_edit: None,
@@ -799,7 +809,7 @@ impl App {
             pending_git: None,
             git_probes: Default::default(),
             vault: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             vault_mount: None,
             ctx_menu: None,
             ctx_menu_seq: 0,
@@ -854,6 +864,8 @@ impl App {
             win_e_enabled: explorer_choice.start_page,
             #[cfg(windows)]
             explorer_folders: explorer_choice.folders,
+            #[cfg(target_os = "linux")]
+            win_e_enabled: atlas_core::fs::default_file_manager::is_default(),
             preview_delay: Default::default(),
             details_column_order: details_prefs.order,
             col_resize: None,

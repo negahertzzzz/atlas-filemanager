@@ -24,8 +24,12 @@ $sourceUrl = if ($env:ATLAS_SOURCE_URL) { $env:ATLAS_SOURCE_URL } else { "https:
 if ($LASTEXITCODE -ne 0) { throw "Corresponding source snapshot verification failed." }
 $icon = Join-Path $repo "packaging\icons\atlas.png"
 $unplatedIcon = Join-Path $repo "packaging\icons\atlas-unplated.png"
+$lightUnplatedIcon = Join-Path $repo "packaging\icons\atlas-lightunplated.png"
 if (-not (Test-Path $unplatedIcon)) {
     $unplatedIcon = $icon
+}
+if (-not (Test-Path $lightUnplatedIcon)) {
+    $lightUnplatedIcon = $icon
 }
 
 # Packaging does not terminate unrelated Atlas/build processes.
@@ -70,12 +74,11 @@ if (-not $resolvedStaging.StartsWith($allowedStaging, [System.StringComparison]:
     throw "Refusing to clean a staging path outside target/msix: $resolvedStaging"
 }
 & (Join-Path $PSScriptRoot "build-cloud-extension.ps1") -SkipBuild
-& (Join-Path $PSScriptRoot "stage-windows-runtime.ps1")
+# The Store installs and services the Desktop VCLibs framework declared in the
+# manifest. App-local Visual Studio runtime DLLs are for the Inno installer.
 Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 $assets = New-Item -ItemType Directory -Force -Path (Join-Path $staging "Assets")
 Copy-Item -LiteralPath $exe -Destination (Join-Path $staging "atlas.exe")
-Get-ChildItem -LiteralPath (Join-Path $repo 'target\windows-runtime') -File |
-    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $staging }
 $serviceExe = Join-Path $repo "target\release\atlas-search-service.exe"
 if (-not (Test-Path -LiteralPath $serviceExe)) { throw "Missing search service: $serviceExe" }
 Copy-Item -LiteralPath $serviceExe -Destination (Join-Path $staging "atlas-search-service.exe")
@@ -164,6 +167,7 @@ function Save-ResizedAsset {
 
 $source = [System.Drawing.Image]::FromFile($icon)
 $sourceUnplated = [System.Drawing.Image]::FromFile($unplatedIcon)
+$sourceLightUnplated = [System.Drawing.Image]::FromFile($lightUnplatedIcon)
 try {
     # 1. Square150x150Logo (Medium Tile)
     $sq150Scales = @{
@@ -226,17 +230,19 @@ try {
         Save-ResizedAsset -SourceImage $source -TargetWidth $w -TargetHeight $h -DestinationPath (Join-Path $assets.FullName $k)
     }
 
-    # 5. Taskbar Unplated variants (Crucial for modern Windows 10/11 taskbar!)
+    # 5. Taskbar Unplated variants: use the dark-navy rounded Atlas icon everywhere
+    # so both dark and light Windows 10/11 taskbars match the Start/Store brand icon.
     $unplatedSizes = @(16, 24, 32, 48, 256)
     foreach ($sz in $unplatedSizes) {
-        Save-ResizedAsset -SourceImage $sourceUnplated -TargetWidth $sz -TargetHeight $sz `
+        Save-ResizedAsset -SourceImage $source -TargetWidth $sz -TargetHeight $sz `
             -DestinationPath (Join-Path $assets.FullName "Square44x44Logo.altform-unplated_targetsize-$sz.png")
-        Save-ResizedAsset -SourceImage $sourceUnplated -TargetWidth $sz -TargetHeight $sz `
+        Save-ResizedAsset -SourceImage $source -TargetWidth $sz -TargetHeight $sz `
             -DestinationPath (Join-Path $assets.FullName "Square44x44Logo.altform-lightunplated_targetsize-$sz.png")
     }
 } finally {
     $source.Dispose()
     $sourceUnplated.Dispose()
+    $sourceLightUnplated.Dispose()
 }
 
 $makeAppx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `

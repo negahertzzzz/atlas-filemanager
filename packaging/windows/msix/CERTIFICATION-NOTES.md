@@ -1,5 +1,12 @@
 # Atlas File Manager — notes for the next submission
 
+The 0.1.6-beta.1 preparation declares Microsoft.VCLibs.140.00.UWPDesktop
+(minimum 14.0.24217.0) in the MSIX manifest. Microsoft Store installs and services
+that framework. App-local Visual Studio CRT DLLs are used only by the Inno
+test installer; they are not substituted for the framework in the Store MSIX.
+This is a packaging correction, not a claim that clean-Windows launch testing
+or Microsoft certification has passed. See docs/beta-bugfixes-2026-11-12.md.
+
 Review these notes against the exact submitted binary before copying them into
 Partner Center. These are preparation notes, not a record of completed testing.
 
@@ -8,12 +15,16 @@ to execute the desktop application and access the files and folders the user
 chooses to browse/manage, including normal Shell integration and local previews.
 This capability does not itself request administrator privileges.
 
-`unvirtualizedResources` is used only for the opt-in "Open Atlas with Win+E"
-setting (off by default). The manifest excludes exactly two per-user keys from
-registry virtualization — `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`
-(the Win+E target) and `HKCU\Software\Atlas\Integration` (the backup of the
-original value). Turning the setting off restores the original value and deletes
-the backup. No other registry location is unvirtualized.
+`unvirtualizedResources` has been removed from the MSIX manifest. The optional
+"Open Atlas with Win+E" setting (off by default) no longer writes to the Windows
+Registry in the Store package. Instead, enabling it activates the packaged
+`windows.startupTask` (`AtlasWinEHelper`, declared `Enabled="false"` by default)
+which runs a lightweight background shortcut helper (`atlas.exe --atlas-win-e-helper`)
+using a low-level keyboard hook (`WH_KEYBOARD_LL`) that only intercepts `Win+E`
+to launch Atlas. Turning the setting off disables the startup task and stops the
+helper immediately. Uninstalling Atlas from Windows automatically terminates the
+helper and removes the `windows.startupTask`, immediately restoring Windows File
+Explorer as the `Win+E` target with zero leftover registry changes.
 
 The ordinary local file-manager functions can be exercised without an account.
 Cloud connections are optional and require the tester's account at the selected
@@ -63,3 +74,28 @@ Confirm in the actual submission:
 Additional bundled-tool evidence: RCLONE-THIRD-PARTY-NOTICES.txt covers the recorded Go modules in rclone v1.74.4; matching tool-source parts and checksums are linked at https://atlasfm.modhyt.org/source-code.
 
 Local release validation and remaining UAC/runtime checks are recorded in docs/release-0.1.1-2026-10-31.md. These are not claims of a WACK pass or Microsoft approval.
+
+
+Runtime dependency correction prepared on 2026-11-12:
+
+the source manifest now declares Microsoft.VCLibs.140.00.UWPDesktop,
+
+MinVersion 14.0.24217.0, published by Microsoft. The framework is installed and
+
+updated through Microsoft Store. Atlas and its three Rust companion executables
+
+in the inspected 0.1.5.0 MSIX import VCRUNTIME140.dll; that existing MSIX omitted
+
+the dependency. The manifest change applies to future packages, not to the
+
+already uploaded 0.1.5.0 artifact. Do not claim the submitted package is fixed
+
+until a new package has been built, inspected and tested on clean Windows.
+
+For a local sideload test, supply the matching x64 Desktop VCLibs framework to
+
+Add-AppxPackage with -DependencyPath. The generic UWP VCLibs package and a
+
+machine-wide vc_redist installation are not substitutes for this declaration.
+
+Reference: https://learn.microsoft.com/en-us/troubleshoot/developer/visualstudio/cpp/libraries/c-runtime-packages-desktop-bridge

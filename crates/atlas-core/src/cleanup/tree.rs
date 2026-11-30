@@ -395,9 +395,13 @@ impl SpaceTree {
             entries,
             ..Default::default()
         };
+        #[cfg(target_os = "linux")]
+        {
+            snapshot.capacity = super::verified::capacity(path);
+        }
         #[cfg(windows)]
         {
-            snapshot.capacity = atlas_win_space::cleanup::capacity(path);
+            snapshot.capacity = super::verified::capacity(path);
             snapshot.fast_scan_available = !crate::fs::network::is_network_path(&self.root)
                 && self
                     .root

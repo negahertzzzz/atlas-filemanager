@@ -108,10 +108,14 @@ impl App {
         self.multi_res_icon(&icon_key(kind, ext))
     }
 
-    /// Resolve `(kind, ext)` to default Icons8 Liquid Glass texture.
-    pub(crate) fn liquid_glass_icon(&self, kind: &FileKind, ext: Option<&str>) -> Arc<RenderImage> {
+    /// Resolve `(kind, ext)` to default Icons8 Liquid Glass mip tiers.
+    pub(crate) fn liquid_glass_icon(
+        &self,
+        kind: &FileKind,
+        ext: Option<&str>,
+    ) -> Arc<MultiResIcon> {
         self.liquid_glass
-            .texture_for_entry_on(kind, ext, self.light_surfaces)
+            .multi_for_entry_on(kind, ext, self.light_surfaces)
     }
 }
 
@@ -125,7 +129,7 @@ impl App {
 /// non-transparent orthogonal neighbors (preserving alpha = 0), the GPU filtered color remains
 /// constant while only alpha transitions smoothly. Outer pixels (like corner (0,0)) remain
 /// clean (0, 0, 0, 0).
-fn bleed_straight_edges(raw: &mut [u8], side: usize) {
+pub(super) fn bleed_straight_edges(raw: &mut [u8], side: usize) {
     let copy = raw.to_vec();
     for y in 0..side {
         for x in 0..side {
@@ -307,18 +311,17 @@ mod tests {
         assert_eq!(multi.large.size(0).width.0, 128);
         assert_eq!(multi.full.size(0).width.0, 256);
 
-        // Verify tier selection
+        // Verify tier selection: each tier keeps >= 1.33x headroom (24/48/96 cut-offs).
         assert_eq!(multi.for_size(16.0).size(0).width.0, 32);
         assert_eq!(multi.for_size(24.0).size(0).width.0, 32);
+        assert_eq!(multi.for_size(25.0).size(0).width.0, 64);
         assert_eq!(multi.for_size(42.0).size(0).width.0, 64);
-        assert_eq!(multi.for_size(53.0).size(0).width.0, 64);
-        assert_eq!(multi.for_size(63.0).size(0).width.0, 64);
-        assert_eq!(multi.for_size(64.0).size(0).width.0, 64);
-        assert_eq!(multi.for_size(65.0).size(0).width.0, 128);
+        assert_eq!(multi.for_size(48.0).size(0).width.0, 64);
+        assert_eq!(multi.for_size(49.0).size(0).width.0, 128);
         assert_eq!(multi.for_size(84.0).size(0).width.0, 128);
-        assert_eq!(multi.for_size(120.0).size(0).width.0, 128);
-        assert_eq!(multi.for_size(128.0).size(0).width.0, 128);
-        assert_eq!(multi.for_size(129.0).size(0).width.0, 256);
+        assert_eq!(multi.for_size(96.0).size(0).width.0, 128);
+        assert_eq!(multi.for_size(97.0).size(0).width.0, 256);
+        assert_eq!(multi.for_size(128.0).size(0).width.0, 256);
         assert_eq!(multi.for_size(200.0).size(0).width.0, 256);
     }
 
