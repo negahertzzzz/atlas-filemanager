@@ -679,7 +679,12 @@ impl App {
             "edit.redo" => Some(Action::Redo),
             "edit.batch-rename" => Some(Action::OpenBatchRename),
             "files.convert" if !archive_focused && !recycle_focused => Some(Action::OpenConverter),
-            "files.rename" if !archive_focused => Some(Action::RenameFocused),
+            "files.rename" if !archive_focused || self.focused_editable_archive().is_some() => {
+                Some(Action::RenameFocused)
+            }
+            "files.trash" | "files.delete" if archive_focused => {
+                Some(Action::ArchiveDeleteSelected)
+            }
             "files.copy" | "files.cut" if !archive_focused && !recycle_focused => {
                 let paths = self.selected_paths();
                 if paths.is_empty() {
@@ -721,6 +726,14 @@ impl App {
                 Some(Action::PasteShortcutFocused)
             }
             "files.properties" if !archive_focused => Some(Action::OpenPropertiesFocused),
+            "files.organize" => active_location
+                .and_then(|location| location.fs_dir())
+                .map(|dir| Action::OpenOrganize(dir.to_path_buf())),
+            "files.checksum" if !archive_focused && !recycle_focused => self
+                .selected_paths()
+                .first()
+                .cloned()
+                .map(Action::OpenChecksum),
             "files.trash" if !archive_focused => {
                 let paths = self.selected_paths();
                 (!paths.is_empty()).then_some(Action::Delete {

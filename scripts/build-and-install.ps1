@@ -244,6 +244,15 @@ Write-Step "Compiling the installer"
 # build-windows-installer.ps1 also runs the release-only third-party license
 # verification and symbol archiving; a local update does not need them.
 $iscc = Find-Iscc
+# atlas.iss ships this notice; build-windows-installer.ps1 normally writes it.
+$installerDir = Join-Path $repo "target\installer"
+New-Item -ItemType Directory -Force -Path $installerDir | Out-Null
+@"
+Atlas $Version (local build) source code:
+https://github.com/neondeex/atlas-filemanager
+Atlas: AGPL-3.0-or-later. Third-party components retain their own licenses.
+See RCLONE-THIRD-PARTY-NOTICES.txt for the bundled rclone dependency notices.
+"@ | Set-Content -LiteralPath (Join-Path $installerDir "SOURCE-CODE.txt") -Encoding UTF8
 Invoke-Native $iscc @("/Q", "/DAppVersion=$Version", (Join-Path $repo "packaging\windows\atlas.iss"))
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)." }
 $installer = Join-Path $repo "target\installer\AtlasSetup-$Version.exe"

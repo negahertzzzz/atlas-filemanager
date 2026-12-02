@@ -17,7 +17,7 @@ provider-host = [
 ]
 # rclone implementation used only by the external Cloud extension.
 cloud-backend = ["provider-host", "dep:futures-util"]
-rar = ["dep:unrar"]
+rar = ["dep:rarchive"]
 sevenz = ["dep:sevenz-rust2"]
 
 [dependencies]
@@ -51,6 +51,8 @@ pulldown-cmark = { version = "0.12", default-features = false, features = ["html
 lofty = "0.22"
 resvg = "0.45"
 md-5 = "0.10"
+sha1 = "0.10"
+crc32fast = "1"
 url = "2"
 sysinfo = "0.38.4"
 nucleo = "0.5"
@@ -65,7 +67,15 @@ flate2 = "1"
 # Compression library SONAMEs differ across distros; release binaries embed them.
 bzip2 = { version = "0.4", features = ["static"] }
 xz2 = { version = "0.1", features = ["static"] }
-unrar = { path = "vendor/unrar", version = "0.4", optional = true }
+# ISO 9660 / Joliet / Rock Ridge and UDF images, read-only (MIT). Pinned:
+# release candidates, the versions rustyfiles ships.
+hadris-iso = { version = "=3.0.0-rc.3", default-features = false, features = ["std", "sync"] }
+hadris-udf = { version = "=3.0.0-rc.3", default-features = false, features = ["std", "sync"] }
+hadris-fs = "=3.0.0-rc.3"
+hadris-io = "=3.0.0-rc.3"
+hadris-storage = "=3.0.0-rc.3"
+# Pure-Rust RAR 1.5-7 reader (MIT, github.com/gelenmedya/rarchive).
+rarchive = { version = "0.1", optional = true }
 
 # --- marketplace / http ---
 reqwest = { version = "0.12", default-features = false, features = [
@@ -90,7 +100,7 @@ roxmltree = "0.20"
 [target.'cfg(windows)'.dependencies]
 atlas-win-space = { path = "../atlas-win-space" }
 winfsp = { version = "0.13.2", default-features = false, features = ["delayload"] }
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization", "Win32_UI_Shell", "Services_Store", "Foundation_Collections"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Services_Store", "Foundation_Collections"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pure-Rust mounting through fusermount3 (package fuse3); no libfuse headers to build.
@@ -99,6 +109,8 @@ fuser = { version = "0.15", default-features = false, features = ["abi-7-10"] }
 libc = "0.2"
 
 [dev-dependencies]
+# Builds the ISO images the iso_backend tests read.
+hadris-iso = { version = "=3.0.0-rc.3", default-features = false, features = ["std", "sync", "write"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

@@ -184,6 +184,8 @@ enum AtlasCmd {
     DeletePerm,
     Restore,
     Properties,
+    Checksum,
+    Organize,
     NewFolder,
     NewFile,
     OpenTerminal,
@@ -217,6 +219,8 @@ impl AtlasCmd {
             Self::DeletePerm => rust_i18n::t!("root_delete_permanently").to_string(),
             Self::Restore => rust_i18n::t!("root_restore").to_string(),
             Self::Properties => rust_i18n::t!("root_properties").to_string(),
+            Self::Checksum => rust_i18n::t!("checksum_title").to_string(),
+            Self::Organize => rust_i18n::t!("organize_title").to_string(),
         }
     }
     fn icon(self) -> Option<AtlasIcon> {
@@ -238,6 +242,8 @@ impl AtlasCmd {
             Self::DeletePerm => Some(AtlasIcon::X),
             Self::Restore => Some(AtlasIcon::ArrowCounterClockwise),
             Self::Properties => Some(AtlasIcon::Gear),
+            Self::Checksum => Some(AtlasIcon::Check),
+            Self::Organize => Some(AtlasIcon::SortAscending),
             Self::NewFolder => Some(AtlasIcon::Folder),
             Self::NewFile => Some(AtlasIcon::File),
             Self::OpenTerminal => Some(AtlasIcon::Lightning),
@@ -268,6 +274,8 @@ impl AtlasCmd {
             Self::SelectAll => "edit.select-all",
             Self::Restore => "recycle.restore",
             Self::Properties => "files.properties",
+            Self::Checksum => "files.checksum",
+            Self::Organize => "files.organize",
             Self::NewFolder => "files.create-folder",
             Self::NewFile => "files.create-file",
             Self::OpenTerminal => "files.open-terminal",
@@ -842,8 +850,32 @@ impl App {
                 .map_or(atlas_items.len(), |i| i + 1);
             atlas_items.insert(at, (AtlasCmd::Git, true));
         }
+        if state.background
+            && !is_recycle_bin
+            && self.state.active_tab_data().is_some_and(|t| {
+                matches!(t.location, atlas_model::location::Location::Directory(_))
+            })
+        {
+            atlas_items.push((AtlasCmd::Organize, false));
+        }
         if volume_root && !drive_root {
             atlas_items.push((AtlasCmd::DiskCleanup, false));
+        }
+        if !state.background
+            && !is_recycle_bin
+            && !drive_root
+            && state.paths.len() == 1
+            && !state.paths[0].is_dir()
+            && self
+                .state
+                .active_tab_data()
+                .is_some_and(|t| t.location.fs_dir().is_some())
+        {
+            let at = atlas_items
+                .iter()
+                .position(|(cmd, _)| *cmd == AtlasCmd::Properties)
+                .unwrap_or(atlas_items.len());
+            atlas_items.insert(at, (AtlasCmd::Checksum, false));
         }
 
         let current_view = self
@@ -1682,6 +1714,20 @@ impl App {
                 _ => self.open_cursor(),
             },
             AtlasCmd::Rename => self.process_actions(vec![Action::RenameFocused]),
+            AtlasCmd::Checksum => {
+                if let Some(path) = menu_paths.first().cloned() {
+                    self.open_checksum(path);
+                }
+            }
+            AtlasCmd::Organize => {
+                if let Some(dir) = self
+                    .state
+                    .active_tab_data()
+                    .and_then(|t| t.location.fs_dir().map(std::path::Path::to_path_buf))
+                {
+                    self.open_organize(dir);
+                }
+            }
             AtlasCmd::Copy => {
                 if is_archive {
                     self.toast_error(rust_i18n::t!("root_copy_archive_error").into());
@@ -1710,6 +1756,7 @@ impl App {
                     }
                 }
             }
+            AtlasCmd::Paste if is_archive => self.paste_into_archive(),
             AtlasCmd::Paste => {
                 if let Some(dest) = self
                     .state
@@ -1723,7 +1770,7 @@ impl App {
             AtlasCmd::PasteShortcut => self.paste_shortcuts_focused(),
             AtlasCmd::Trash | AtlasCmd::DeletePerm => {
                 if is_archive {
-                    self.toast_error(rust_i18n::t!("root_delete_archive_error").into());
+                    self.request_archive_delete();
                 } else {
                     let paths = if menu_paths.is_empty() {
                         self.selected_paths()

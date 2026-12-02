@@ -14,6 +14,7 @@ use atlas_model::pane::TabData;
 use atlas_core::util::config::{save_profiles, save_session, save_settings};
 
 pub mod actions;
+pub(crate) mod archive_edit;
 mod bg;
 #[cfg(feature = "provider-host")]
 pub mod cloud;
@@ -42,6 +43,14 @@ pub struct App {
     pub(crate) cleanup_panel: Option<Entity<crate::ui::cleanup::CleanupPanel>>,
     /// Folder comparison between the two visible panes.
     pub(crate) compare_panel: Option<Entity<crate::ui::compare::ComparePanel>>,
+    /// The checksum overlay; dropping it cancels the hashing.
+    pub(crate) checksum: Option<crate::ui::overlays::checksum::ChecksumState>,
+    /// The "Organize folder" panel.
+    pub(crate) organize: Option<crate::ui::overlays::organize::OrganizeState>,
+    /// Archive and inner paths waiting for "Delete from the archive?".
+    pub(crate) archive_delete_confirm: Option<(PathBuf, Vec<PathBuf>)>,
+    /// Archives being rewritten; a second edit waits for the first.
+    pub(crate) archive_edits_running: std::collections::HashSet<PathBuf>,
     /// `(left, right)` waiting for a `Context` to mount the compare panel.
     pub(crate) pending_compare: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// Git panel of the repository a folder belongs to.
@@ -102,6 +111,11 @@ pub struct App {
     pub(crate) goto_service_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Pre-fill for the goto input on its next open (Ctrl+L: current dir).
     pub(crate) goto_prefill: Option<String>,
+    /// Last location-bar text looked up as a program, with its folder and answer.
+    pub(crate) goto_command_cache: Option<(
+        (String, std::path::PathBuf),
+        Option<atlas_core::fs::addrcmd::Found>,
+    )>,
     /// One-shot fuzzy ranker for the command/ext palettes (matcher reused).
     pub(crate) fuzzy_scorer: atlas_core::search::fuzzy::FuzzyScorer,
     /// Scroll state of the open palette's result list (keyboard nav keeps the

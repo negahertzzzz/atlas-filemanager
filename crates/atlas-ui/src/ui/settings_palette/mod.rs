@@ -1491,6 +1491,22 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             },
         },
         SettingDef {
+            id: "fast-copy",
+            category: Category::Performance,
+            icon: AtlasIcon::Lightning,
+            title: "sp_fast_copy",
+            desc: Some("sp_fast_copy_desc"),
+            keywords: "fast copy copia veloce rapida parallel parallela threads transfer trasferimento move sposta speed velocità",
+            control: Control::Toggle {
+                get: |app| app.state.settings.fast_copy,
+                set: |app, on| {
+                    app.state.settings.fast_copy = on;
+                    atlas_core::fs::transfer::set_fast_copy(on);
+                },
+                default: Some(|s| s.fast_copy),
+            },
+        },
+        SettingDef {
             id: "cpu-limit",
             category: Category::Performance,
             icon: AtlasIcon::Gauge,

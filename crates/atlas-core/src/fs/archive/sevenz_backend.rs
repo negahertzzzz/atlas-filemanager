@@ -61,8 +61,11 @@ impl SevenzProvider {
             let parent_key = inner.parent().map(path_to_dir_key).unwrap_or_default();
             build_synthetic_ancestors(path, &inner, &mut index);
 
-            let file_entry = make_entry(path, inner.clone(), name, is_dir, size);
-            index.entry(parent_key).or_default().push(file_entry);
+            // A folder listed after its files already has a synthetic entry.
+            let siblings = index.entry(parent_key).or_default();
+            if !siblings.iter().any(|e| e.path() == inner) {
+                siblings.push(make_entry(path, inner.clone(), name, is_dir, size));
+            }
         }
 
         Ok(Self {

@@ -249,6 +249,7 @@ impl App {
 
         // The resource limit must be in place before the first heavy job.
         atlas_core::resources::apply(state.settings.cpu_limit);
+        atlas_core::fs::transfer::set_fast_copy(state.settings.fast_copy);
 
         // Trigger directory loads for all panes (focused first, rest on demand)
         let list_started = std::time::Instant::now();
@@ -672,6 +673,7 @@ impl App {
             goto_service_failed: None,
             goto_service_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             goto_prefill: None,
+            goto_command_cache: None,
             fuzzy_scorer: atlas_core::search::fuzzy::FuzzyScorer::new(),
             palette_scroll: gpui::ScrollHandle::new(),
             ext_registry,
@@ -804,6 +806,10 @@ impl App {
             converter: None,
             cleanup_panel: None,
             compare_panel: None,
+            checksum: None,
+            organize: None,
+            archive_delete_confirm: None,
+            archive_edits_running: Default::default(),
             pending_compare: None,
             git_panel: None,
             pending_git: None,

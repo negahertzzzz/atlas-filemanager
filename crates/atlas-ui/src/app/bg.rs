@@ -618,7 +618,7 @@ impl App {
         for result in results {
             match result {
                 BgResult::ConversionWake => self.drain_converter(),
-                BgResult::VaultWake => {
+                BgResult::VaultWake | BgResult::OverlayWake => {
                     info.changed = true;
                 }
                 BgResult::DirListPreview {
@@ -1546,6 +1546,14 @@ impl App {
                         self.goto_service_inflight = None;
                         info.changed = true;
                     }
+                }
+                BgResult::ArchiveEdited { archive, error } => {
+                    self.finish_archive_edit(archive, error);
+                    info.changed = true;
+                }
+                BgResult::ErrorToast(message) => {
+                    self.toast_error(message);
+                    info.changed = true;
                 }
                 BgResult::GotoServiceFailed { gen, query } => {
                     if gen

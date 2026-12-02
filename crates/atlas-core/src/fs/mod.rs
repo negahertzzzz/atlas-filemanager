@@ -15,11 +15,14 @@ pub mod udisks;
 pub mod compare;
 pub mod compress;
 pub mod ops;
+pub mod organize;
 pub mod transfer;
 
 pub mod recycle_bin;
 pub mod watcher;
 
+pub mod addrcmd;
 pub mod archive;
+pub mod hash;
 pub mod preview;
 pub mod properties;

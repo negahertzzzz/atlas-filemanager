@@ -971,6 +971,14 @@ impl App {
                     self.empty_recycle_bin();
                 }
                 Action::Delete { paths, to_trash } => {
+                    if self
+                        .tab_data_for(self.state.focused_tile)
+                        .is_some_and(|t| t.location.is_archive())
+                    {
+                        let _ = (paths, to_trash);
+                        self.request_archive_delete();
+                        continue;
+                    }
                     // In a recycle-bin listing the paths are `$R` payloads: deleting
                     // them directly would orphan their `$I` metadata (and re-trashing
                     // makes no sense) — purge the pair instead.
@@ -1362,6 +1370,21 @@ impl App {
                 }
                 Action::OpenTerminal { dir } => {
                     self.spawn_terminal(&dir);
+                }
+                Action::OpenChecksum(path) => self.open_checksum(path),
+                Action::OpenOrganize(folder) => self.open_organize(folder),
+                Action::ArchiveDeleteSelected => self.request_archive_delete(),
+                Action::RunCommand { exe, args, dir } => {
+                    let tx = self.tx.clone();
+                    // ShellExecuteEx waits for a UAC prompt: never on the UI thread.
+                    std::thread::spawn(move || {
+                        let found = atlas_core::fs::addrcmd::Found { exe, args };
+                        if let Err(detail) = atlas_core::fs::addrcmd::start(&found, &dir) {
+                            let _ = tx.send(atlas_model::app_state::BgResult::ErrorToast(
+                                rust_i18n::t!("palette_run_failed", detail = detail).into_owned(),
+                            ));
+                        }
+                    });
                 }
                 Action::Paste { dest } => {
                     #[cfg(feature = "provider-host")]
@@ -1971,7 +1994,7 @@ impl App {
             .active_tab_data()
             .map_or(false, |t| t.location.is_archive())
         {
-            self.toast_error(rust_i18n::t!("root_paste_archive_error").into());
+            self.paste_into_archive();
             return;
         }
         let dest = self.state.active_tab_data().and_then(|t| {

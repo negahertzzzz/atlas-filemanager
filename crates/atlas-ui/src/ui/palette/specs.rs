@@ -1178,6 +1178,47 @@ impl App {
                 ));
             }
 
+            // Explorer's address bar: text that names no place runs as a
+            // program in the open folder (`cmd`, `wt`, `code .`).
+            let open_dir = self
+                .state
+                .active_tab_data()
+                .and_then(|td| td.location.fs_dir().map(std::path::Path::to_path_buf));
+            if let Some(dir) = open_dir.filter(|dir| !direct_exists && !dir.join(trimmed).exists())
+            {
+                if let Some(found) = self.goto_command(trimmed, &dir) {
+                    let mut item = PaletteItem::new(
+                        rust_i18n::t!("palette_run_command", command = trimmed),
+                        Action::RunCommand {
+                            exe: found.exe.clone(),
+                            args: found.args,
+                            dir: dir.clone(),
+                        },
+                    );
+                    item.icon = Some(AtlasIcon::TerminalWindow);
+                    item.description = Some(found.exe.display().to_string().into());
+                    item.inline_description = true;
+                    let section = section_or_empty(
+                        "command",
+                        AtlasIcon::TerminalWindow,
+                        rust_i18n::t!("palette_sec_command"),
+                        vec![item],
+                    );
+                    // A fuzzy hit named exactly like the text keeps Enter; otherwise
+                    // the command is the first row, as in Explorer.
+                    let named_place = entries.iter().any(|e| {
+                        e.path
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(trimmed))
+                    });
+                    if named_place {
+                        sections.extend(section);
+                    } else {
+                        sections.splice(0..0, section);
+                    }
+                }
+            }
+
             sections
         };
 
@@ -1301,6 +1342,22 @@ impl App {
     }
 
     /// The default fuzzy scope: the focused tab's directory (home as fallback).
+    /// [`atlas_core::fs::addrcmd::find`], once per distinct text and folder.
+    fn goto_command(
+        &mut self,
+        text: &str,
+        dir: &std::path::Path,
+    ) -> Option<atlas_core::fs::addrcmd::Found> {
+        let key = (text.to_string(), dir.to_path_buf());
+        if self.goto_command_cache.as_ref().map(|(k, _)| k) != Some(&key) {
+            let found = atlas_core::fs::addrcmd::find(text, dir);
+            self.goto_command_cache = Some((key, found));
+        }
+        self.goto_command_cache
+            .as_ref()
+            .and_then(|(_, f)| f.clone())
+    }
+
     pub(crate) fn goto_default_root(&self) -> PathBuf {
         self.state
             .active_tab_data()
@@ -2878,6 +2935,18 @@ impl App {
                 AtlasIcon::Gear,
                 Action::OpenPropertiesFocused,
             ));
+            if !archive_focused {
+                files.push(
+                    CommandDef::new(
+                        "files.checksum",
+                        rust_i18n::t!("checksum_title"),
+                        rust_i18n::t!("checksum_desc"),
+                        AtlasIcon::Check,
+                        Action::OpenChecksum(selected_paths[0].clone()),
+                    )
+                    .with_aliases(&["hash", "md5", "sha256", "sha1", "crc32", "checksum"]),
+                );
+            }
         }
         #[cfg(windows)]
         if self
@@ -2891,6 +2960,21 @@ impl App {
                 AtlasIcon::Copy,
                 Action::PasteShortcutFocused,
             ));
+        }
+        if let Some(dir) = self
+            .tab_data_for(focused)
+            .and_then(|tab| tab.location.fs_dir().map(std::path::Path::to_path_buf))
+        {
+            files.push(
+                CommandDef::new(
+                    "files.organize",
+                    rust_i18n::t!("organize_title"),
+                    rust_i18n::t!("organize_desc"),
+                    AtlasIcon::SortAscending,
+                    Action::OpenOrganize(dir),
+                )
+                .with_aliases(&["organize", "rules", "sort files", "tidy"]),
+            );
         }
         if recycle_focused {
             files.push(CommandDef::new(

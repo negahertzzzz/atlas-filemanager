@@ -120,6 +120,19 @@ pub enum Action {
     OpenTerminal {
         dir: PathBuf,
     },
+    /// Start a program typed in the location bar, in `dir` (Explorer's
+    /// address-bar commands: `cmd`, `wt`, `code .`).
+    RunCommand {
+        exe: PathBuf,
+        args: String,
+        dir: PathBuf,
+    },
+    /// Show the MD5/SHA/CRC checksums of one file.
+    OpenChecksum(PathBuf),
+    /// The rules panel of a folder ("Organize folder").
+    OpenOrganize(PathBuf),
+    /// Ask, then delete the selection from the archive the focused tab shows.
+    ArchiveDeleteSelected,
     /// Compress `paths` into a new zip next to the first item (auto-named,
     /// uniqued against collisions).
     CompressToZip(Vec<PathBuf>),

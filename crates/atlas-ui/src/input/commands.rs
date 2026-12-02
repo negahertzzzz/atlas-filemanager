@@ -138,6 +138,8 @@ pub(crate) const COMMANDS: &[CommandMeta] = &[
     #[cfg(windows)]
     CommandMeta::remappable("files.paste-shortcut", None),
     CommandMeta::remappable("files.properties", Some("alt-enter")),
+    CommandMeta::remappable("files.checksum", None),
+    CommandMeta::remappable("files.organize", None),
     CommandMeta::remappable("files.context-menu", Some("shift-f10")),
     CommandMeta::remappable("files.trash", Some("delete")),
     CommandMeta::remappable("files.delete", Some("shift-delete")),

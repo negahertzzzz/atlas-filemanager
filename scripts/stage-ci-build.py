@@ -32,7 +32,6 @@ def stage(profile, output):
                                (ROOT / "legal/THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.txt")]:
             shutil.copy2(source, payload / target)
         if windows:
-            shutil.copy2(ROOT / "crates/atlas-core/vendor/unrar-bin/UnRAR.exe", payload / "UnRAR.exe")
             runtime = ROOT / 'target/windows-runtime'
             if not (runtime / 'vcruntime140.dll').is_file():
                 raise FileNotFoundError('Stage the Windows redistributable runtime before archiving')

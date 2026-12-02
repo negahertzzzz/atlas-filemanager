@@ -1788,11 +1788,13 @@ impl App {
         let flat_visible = self.flat_visible_indices(pane);
         // 2+ files selected: the cursor row is a normal rename input and the
         // rest of the selection mirrors every edit.
-        let batch_paths = if matches!(view_mode, ViewMode::Miller | ViewMode::Tree) {
-            Vec::new()
-        } else {
-            self.selected_rename_paths(pane, &flat_visible)
-        };
+        let editable_archive = self.focused_editable_archive().is_some();
+        let batch_paths =
+            if editable_archive || matches!(view_mode, ViewMode::Miller | ViewMode::Tree) {
+                Vec::new()
+            } else {
+                self.selected_rename_paths(pane, &flat_visible)
+            };
         let Some((entry_idx, visible_pos, path, name, initial_select_chars)) = (|| {
             let ts = self.state.tab_states.get_mut(&pane)?;
             if matches!(view_mode, ViewMode::Miller) {
@@ -1834,7 +1836,7 @@ impl App {
             }
             let visible_pos = flat_visible.iter().position(|&visible| visible == idx)?;
             let entry = ts.entries.get(idx)?;
-            if entry.archive_root().is_some() {
+            if entry.archive_root().is_some() && !editable_archive {
                 return None;
             }
             let stem_chars = Some(rename_selection_chars(&entry.name, &entry.kind()));
@@ -1941,6 +1943,30 @@ impl App {
             return false;
         };
         let new_name = edit.input.read(cx).value().to_string();
+        if let Some((archive, _)) = self.focused_editable_archive() {
+            if let Err(error) = atlas_core::fs::transfer::validate_filename(&new_name) {
+                self.toast_error(crate::app::ops::filename_error_text(&error));
+                cx.notify();
+                return false;
+            }
+            let edit = self.rename_edit.take().expect("checked above");
+            self.notify_pane(edit.pane, cx);
+            cx.notify();
+            let unchanged = edit
+                .path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() == new_name);
+            if !unchanged {
+                self.run_archive_edit(
+                    archive,
+                    crate::app::archive_edit::ArchiveEdit::Rename {
+                        from: edit.path,
+                        new_name,
+                    },
+                );
+            }
+            return true;
+        }
         let Some(parent) = edit.path.parent() else {
             return false;
         };

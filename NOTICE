@@ -13,8 +13,6 @@ and legal/dependency-inventory.json. Notable components:
 - Phosphor icons ................................. MIT
 - Icons8 Liquid Glass file-type icons ............ Icons8 license (attribution
   shown in Settings > About)
-- UnRAR (bundled extractor) ...................... UnRAR license (see
-  legal/resources/UnRAR-NOTICE.txt); it is a separate program, not covered by the AGPL
 - rclone (optional cloud sidecar) ................ MIT
 - All Rust crates in Cargo.lock .................. see legal/THIRD-PARTY-NOTICES.txt
 

@@ -58,6 +58,8 @@ pub enum BgResult {
     ConversionWake,
     /// Private-folder payload stays in the session-only UI channel.
     VaultWake,
+    /// An overlay's worker (checksum, organize preview) made progress or finished.
+    OverlayWake,
     WatcherDisabled(PathBuf),
     VolumeSnapshot(Vec<(PathBuf, u32)>),
     PreviewDelayElapsed {
@@ -260,6 +262,13 @@ pub enum BgResult {
     GotoServiceFailed {
         gen: u64,
         query: String,
+    },
+    /// A background failure to show as an error toast.
+    ErrorToast(String),
+    /// An archive edit finished (`error` is `None` on success).
+    ArchiveEdited {
+        archive: std::path::PathBuf,
+        error: Option<String>,
     },
     ExtCommandDone {
         ext_id: String,

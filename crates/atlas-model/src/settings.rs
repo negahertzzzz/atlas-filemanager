@@ -155,6 +155,9 @@ pub struct Settings {
     /// 100 Windows caps Atlas's CPU time and heavy work runs at low priority.
     #[serde(default = "default_cpu_limit")]
     pub cpu_limit: u8,
+    /// Copy many files at once with Atlas's fast engine instead of one item
+    /// after another. Off until the user turns it on.
+    pub fast_copy: bool,
     /// Look for a new Atlas version when it starts (one small download of
     /// the release manifest; nothing about the user is sent).
     #[serde(default = "default_true")]
@@ -326,6 +329,7 @@ impl Default for Settings {
             git_branch_tree: true,
             git_change_tree: false,
             cpu_limit: default_cpu_limit(),
+            fast_copy: false,
             check_updates: true,
         }
     }
@@ -450,6 +454,17 @@ mod tests {
             serde_json::from_str(r#"{"cpu_limit": 50, "check_updates": false}"#).unwrap();
         assert_eq!(set.cpu_limit, 50);
         assert!(!set.check_updates);
+    }
+
+    #[test]
+    fn fast_copy_is_off_until_turned_on() {
+        assert!(!Settings::default().fast_copy);
+        let old: Settings = serde_json::from_str(r#"{"font_size": 13.0}"#).unwrap();
+        assert!(!old.fast_copy);
+        let on: Settings = serde_json::from_str(r#"{"fast_copy": true}"#).unwrap();
+        assert!(on.fast_copy);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.fast_copy);
     }
 
     #[test]

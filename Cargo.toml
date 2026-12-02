@@ -111,7 +111,7 @@ dhat-heap = ["dhat"]
 # Host support for optional virtual-file-provider extensions. The rclone backend
 # is built only by `atlas-cloud-extension`.
 provider-host = ["atlas-ui/provider-host"]
-# RAR archive navigation via bundled UnRAR.exe CLI.
+# RAR archive navigation (in-process, pure-Rust `rarchive` decoder).
 rar = ["atlas-ui/rar"]
 sevenz = ["atlas-ui/sevenz"]
 perf-log = ["atlas-ui/perf-log"]

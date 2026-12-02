@@ -116,6 +116,15 @@ impl App {
         if self.state.overlay.properties.is_some() {
             layers.push(self.render_properties(window, cx));
         }
+        if self.checksum.is_some() {
+            layers.push(self.render_checksum(window, cx));
+        }
+        if self.organize.is_some() {
+            layers.push(self.render_organize(window, cx));
+        }
+        if self.archive_delete_confirm.is_some() {
+            layers.push(self.render_archive_delete_confirm(window, cx));
+        }
         if self.state.profile_ui.creating_tag {
             layers.push(self.render_create_tag(window, cx));
         }
@@ -240,14 +249,17 @@ impl App {
 
 #[cfg(feature = "provider-host")]
 pub(crate) mod add_cloud;
+mod archive_confirm;
 mod batch_rename;
 mod brand;
+pub(crate) mod checksum;
 mod create_tag;
 mod ext_manager;
 mod ext_prompt;
 mod getting_started;
 mod guide;
 pub(crate) mod legal;
+pub(crate) mod organize;
 mod properties;
 mod rename_profile;
 #[cfg(feature = "provider-host")]

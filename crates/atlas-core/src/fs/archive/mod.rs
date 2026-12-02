@@ -1,4 +1,4 @@
-//! Read-only virtual file system over archive files (zip, tar.*).
+//! Virtual file system over archive files (zip, tar.*, rar, 7z, iso).
 //!
 //! # Supported formats
 //! - `.zip`, `.jar`, `.war`, `.ear` — via the `zip` crate
@@ -7,10 +7,15 @@
 //! - `.tar.bz2` / `.tbz2` — bzip2-compressed tar
 //! - `.tar.xz` / `.txz` — xz-compressed tar
 //! - `.tar.zst` / `.tzst` — zstd-compressed tar (unsupported, graceful error)
+//! - `.rar`, `.7z` (features `rar`, `sevenz`), `.iso` (ISO 9660 / UDF)
+//!
+//! zip, 7z and tar (not zstd) can also be edited in place: see [`edit`].
 
 pub mod bomb_guard;
 pub mod cache;
 pub(crate) mod common;
+pub mod edit;
+pub mod iso_backend;
 #[cfg(feature = "rar")]
 pub mod rar_backend;
 pub mod sanitize;
@@ -212,6 +217,7 @@ pub enum ArchiveFormat {
     Tar(tar_backend::Compression),
     Rar,
     SevenZ,
+    Iso,
 }
 
 /// Detect the archive format from `path`, handling double extensions
@@ -241,6 +247,7 @@ pub fn archive_format(path: &Path) -> Option<ArchiveFormat> {
         "zip" | "jar" | "war" | "ear" => Some(ArchiveFormat::Zip),
         "rar" | "cbr" => Some(ArchiveFormat::Rar),
         "7z" | "cb7" => Some(ArchiveFormat::SevenZ),
+        "iso" => Some(ArchiveFormat::Iso),
         "tar" => Some(ArchiveFormat::Tar(tar_backend::Compression::None)),
         "tgz" => Some(ArchiveFormat::Tar(tar_backend::Compression::Gzip)),
         "tbz2" => Some(ArchiveFormat::Tar(tar_backend::Compression::Bzip2)),
@@ -267,6 +274,7 @@ pub fn is_archive_extension(ext: &str) -> bool {
             | "tbz2"
             | "txz"
             | "tzst"
+            | "iso"
     )
 }
 
@@ -305,7 +313,7 @@ pub fn open_with(
                 .ok()
                 .map(|b| Arc::new(b) as Arc<dyn ArchiveProvider>),
             #[cfg(feature = "rar")]
-            ArchiveFormat::Rar => rar_backend::RarProvider::new(p)
+            ArchiveFormat::Rar => rar_backend::RarProvider::new(p, password)
                 .map_err(|e| {
                     tracing::warn!(%e, ?p, "RAR open failed");
                     e
@@ -317,6 +325,13 @@ pub fn open_with(
                 tracing::warn!(?p, "RAR support not compiled (feature 'rar' disabled)");
                 None
             }
+            ArchiveFormat::Iso => iso_backend::IsoProvider::new(p)
+                .map_err(|e| {
+                    tracing::warn!(%e, ?p, "ISO open failed");
+                    e
+                })
+                .ok()
+                .map(|b| Arc::new(b) as Arc<dyn ArchiveProvider>),
             #[cfg(feature = "sevenz")]
             ArchiveFormat::SevenZ => sevenz_backend::SevenzProvider::new(p, password)
                 .map_err(|e| {

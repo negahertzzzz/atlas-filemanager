@@ -54,8 +54,6 @@ def main():
     asset("Icons8 Liquid Glass", "Bundled PNG snapshot", "LicenseRef-Icons8", "https://icons8.com/license", "desktop-artwork",
           {"Icons8-NOTICE.txt":"Icons8 Liquid Glass artwork\nSource and licensing: https://icons8.com/license\nDesktop attribution: Icons by Icons8 — https://icons8.com\nThese resources remain subject to Icons8's terms; they are not relicensed as AGPL or MIT."},
           list((ROOT/"crates/atlas-ui/assets/icons/filetypes/liquid-glass").glob("*.png")))
-    asset("UnRAR for Windows", "7.20 x64", "LicenseRef-UnRAR", "https://www.rarlab.com/rar_add.htm", "windows-bundled-tool",
-          {"UnRAR-NOTICE.txt":"UnRAR 7.20 x64 freeware\nCopyright (c) 1993-2026 Alexander Roshal\nThe unmodified UnRAR command-line executable is distributed for archive reading/extraction.\nPublisher: RARLAB — https://www.rarlab.com/\nUnRAR components and licensing: https://www.rarlab.com/rar_add.htm\nRAR/WinRAR EULA (including the UnRAR distribution exception): https://www.rarlab.com/license.htm\nDo not apply Atlas's software license to this executable."}, [ROOT/"crates/atlas-core/vendor/unrar-bin/UnRAR.exe"])
     asset("rclone", "1.74.4", "MIT", "https://github.com/rclone/rclone/tree/v1.74.4", "optional-cloud-tool",
           {"rclone-COPYING.txt":fetch("https://raw.githubusercontent.com/rclone/rclone/v1.74.4/COPYING")})
     asset("WinFsp", "2.1", "GPL-3.0-only WITH LicenseRef-WinFsp-FLOSS-exception", "https://github.com/winfsp/winfsp/tree/v2.1", "separately-installed-optional-driver",

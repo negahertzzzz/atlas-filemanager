@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod fast;
+pub use fast::{enabled as fast_copy_enabled, set_enabled as set_fast_copy};
+
 const CHUNK_SIZE: usize = 1024 * 1024;
 /// Small files use one native blocking copy. This avoids dispatching multiple
 /// blocking-pool read/write operations per file while keeping large copies on
@@ -820,6 +823,24 @@ pub async fn execute(
     cancel: Arc<AtomicBool>,
     affected_tabs: Vec<TabId>,
 ) {
+    let fast = fast_copy_enabled();
+    #[cfg(test)]
+    let fast = fast || tests::FAST.with(std::cell::Cell::get);
+    execute_with(pairs, kind, origin, op_id, tx, cancel, affected_tabs, fast).await;
+}
+
+/// [`execute`], with the fast engine (`fast`) copying instead of the regular one.
+#[allow(clippy::too_many_arguments)] // reason: one self-contained op descriptor per arg
+async fn execute_with(
+    pairs: Vec<TransferPair>,
+    kind: TransferKind,
+    origin: TransferOrigin,
+    op_id: u64,
+    tx: flume::Sender<BgResult>,
+    cancel: Arc<AtomicBool>,
+    affected_tabs: Vec<TabId>,
+    fast: bool,
+) {
     let mut report = TransferReport::default();
 
     // Byte totals drive both progress and the disk-space pre-check. Only
@@ -878,6 +899,8 @@ pub async fn execute(
     };
 
     let mut repeated: (OpErrorKind, usize) = (OpErrorKind::Msg(String::new()), 0);
+    // Fast engine: the items to copy, gathered and copied together.
+    let mut batch = fast::Batch::default();
 
     'pairs: for pair in &pairs {
         if ctx.cancelled() {
@@ -886,6 +909,13 @@ pub async fn execute(
         }
         let src = &pair.src;
         let mut dst = pair.dst.clone();
+        // A path a waiting item will create or read: copy what waits first, so
+        // the checks below see the disk as the regular engine would.
+        if batch.claims(src) || batch.claims(&dst) {
+            if batch.flush(&mut ctx, &mut report).await {
+                break 'pairs;
+            }
+        }
 
         if !src.exists() {
             report.errors.push(OpError {
@@ -946,6 +976,9 @@ pub async fn execute(
                             // Same volume + plain file: the rename itself failed
                             // (locked, permissions…) — copying would just hide it.
                             ctx.errors.push(op_error(src, &rename_err));
+                        } else if fast {
+                            batch.push(src.clone(), dst.clone(), true);
+                            continue 'pairs;
                         } else {
                             let outcome = copy_recursive(src, &dst, &mut ctx).await;
                             if matches!(outcome, FileOutcome::Cancelled) {
@@ -966,6 +999,10 @@ pub async fn execute(
                         }
                     }
                 }
+            }
+            _ if fast => {
+                batch.push(src.clone(), dst.clone(), kind == TransferKind::Move);
+                continue 'pairs;
             }
             _ => {
                 // Copy, or a folder-merge move (copy then delete source).
@@ -1012,6 +1049,7 @@ pub async fn execute(
         ctx.files_done += 1;
         ctx.send_progress(true);
     }
+    batch.flush(&mut ctx, &mut report).await;
 
     report.errors.append(&mut ctx.errors);
     let elapsed = ctx.started_at.elapsed();
@@ -1083,6 +1121,41 @@ mod tests {
                 _ => continue,
             }
         }
+    }
+
+    thread_local! {
+        /// Set by [`fast_engine`] so the tests above run on the fast engine.
+        pub(super) static FAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Every `execute` test above, again on the fast copy engine.
+    mod fast_engine {
+        macro_rules! again {
+            ($($(#[$m:meta])* $name:ident),* $(,)?) => {$(
+                $(#[$m])*
+                #[test]
+                fn $name() {
+                    super::FAST.with(|f| f.set(true));
+                    super::$name();
+                }
+            )*};
+        }
+        again!(
+            copy_clean_file,
+            native_small_file_path_copies_exact_bytes,
+            parallel_small_tree_copies_every_file,
+            copy_race_conflict_renames_instead_of_overwriting,
+            move_renames_and_reports_real_pairs,
+            move_overwrite_recycles_old_dest,
+            merge_directories_on_overwrite,
+            stale_source_at_execute_is_reported,
+            cancel_before_start_copies_nothing,
+            #[cfg(windows)]
+            locked_source_reports_in_use,
+            move_partial_copy_keeps_source,
+            #[cfg(unix)]
+            copy_preserves_executable_permissions_on_unix,
+        );
     }
 
     fn not_cancelled() -> Arc<AtomicBool> {

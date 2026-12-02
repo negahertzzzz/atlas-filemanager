@@ -844,22 +844,6 @@
     ]
   },
   {
-    "name": "UnRAR for Windows",
-    "version": "7.20 x64",
-    "license": "LicenseRef-UnRAR",
-    "source": "https://www.rarlab.com/rar_add.htm",
-    "scope": "windows-bundled-tool",
-    "notices": [
-      "legal/resources/UnRAR-NOTICE.txt"
-    ],
-    "files": [
-      {
-        "path": "crates/atlas-core/vendor/unrar-bin/UnRAR.exe",
-        "sha256": "e785a0c0dcf79385f0483c1eb2242e3937d0447f6b21dd158906e92757b46542"
-      }
-    ]
-  },
-  {
     "name": "rclone",
     "version": "1.74.4",
     "license": "MIT",

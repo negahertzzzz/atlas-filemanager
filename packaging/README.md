@@ -107,7 +107,7 @@ Cloud/rclone is distributed separately as an optional extension:
 .\scripts\build-cloud-extension.ps1
 ```
 
-The base package contains UnRAR but no rclone binary or Cloud backend.
+The base package contains no rclone binary or Cloud backend.
 
 ## Icons
 

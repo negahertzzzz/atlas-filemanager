@@ -62,7 +62,7 @@ pub(crate) enum OverlayClaim {
     CloudAdd,
     #[cfg(feature = "provider-host")]
     CloudRename,
-    /// Covers show_settings, transfer_conflict and properties — all use a neutral focus handle.
+    /// Covers show_settings, transfer_conflict, properties and checksum — all use a neutral focus handle.
     TextlessModal,
     InlineRename,
     SearchFilter,
@@ -142,7 +142,12 @@ impl App {
         if self.state.cloud.renaming_remote_id.is_some() {
             return Some(OverlayClaim::CloudRename);
         }
-        if o.transfer_conflict.is_some() || o.properties.is_some() {
+        if o.transfer_conflict.is_some()
+            || o.properties.is_some()
+            || self.checksum.is_some()
+            || self.archive_delete_confirm.is_some()
+            || self.organize.is_some()
+        {
             return Some(OverlayClaim::TextlessModal);
         }
         if self.rename_edit.is_some() {
@@ -195,7 +200,10 @@ impl App {
                 }
             }
         }
-        if self.vault.is_some() {
+        if self.vault.is_some()
+            || (self.organize.is_some()
+                && matches!(self.active_claim(), Some(OverlayClaim::TextlessModal)))
+        {
             let focus = self.overlay_focus(cx);
             if focus.contains_focused(window, cx) {
                 return;
