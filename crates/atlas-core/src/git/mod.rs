@@ -11,8 +11,14 @@
 // reason: this module only runs on background threads (probe, panel loads).
 #![allow(clippy::disallowed_methods)]
 
+mod extra;
 mod graph;
 mod parse;
+
+pub use extra::{
+    ahead_behind, blame, can_split, compare_files, head_state, partial_patch, run_undo, undo_for,
+    HeadState, Undo,
+};
 
 use atlas_model::git::{
     CommitFile, GitAction, History, Overview, PullMode, RepoHead, RepoOperation, ResetMode,
@@ -35,6 +41,8 @@ pub enum GitError {
     /// git ran and failed; its own message.
     Failed(String),
     Io(std::io::Error),
+    /// An undo found HEAD somewhere else than the action left it.
+    Moved,
 }
 
 impl std::fmt::Display for GitError {
@@ -44,6 +52,7 @@ impl std::fmt::Display for GitError {
             Self::Cancelled => f.write_str("cancelled"),
             Self::Failed(message) => f.write_str(message),
             Self::Io(error) => write!(f, "{error}"),
+            Self::Moved => f.write_str("the repository changed since; nothing was undone"),
         }
     }
 }
@@ -384,20 +393,31 @@ pub enum DiffTarget {
     Commit { id: String, path: Option<String> },
     /// What a stash entry holds.
     Stash(usize),
+    /// Two refs: `base..target`, or since they diverged with `merge_base`.
+    Compare {
+        base: String,
+        target: String,
+        path: Option<String>,
+        merge_base: bool,
+    },
 }
 
 pub fn diff(root: &Path, target: &DiffTarget) -> Result<String> {
     const FLAGS: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--no-color"];
+    // `git apply` takes hunks back with these, whatever diff.noprefix says.
+    const PREFIXES: [&str; 2] = ["--src-prefix=a/", "--dst-prefix=b/"];
     let mut text = match target {
         DiffTarget::Unstaged(path) => {
             let mut args = vec!["diff"];
             args.extend(FLAGS);
+            args.extend(PREFIXES);
             args.extend(["--", path.as_str()]);
             read(root, &args)?
         }
         DiffTarget::Staged(path) => {
             let mut args = vec!["diff", "--cached"];
             args.extend(FLAGS);
+            args.extend(PREFIXES);
             args.extend(["--", path.as_str()]);
             read(root, &args)?
         }
@@ -420,6 +440,22 @@ pub fn diff(root: &Path, target: &DiffTarget) -> Result<String> {
             args.push(id.as_str());
             if let Some(path) = path {
                 args.extend(["--", path.as_str()]);
+            }
+            read(root, &args)?
+        }
+        DiffTarget::Compare {
+            base,
+            target,
+            path,
+            merge_base,
+        } => {
+            let range = extra::range(base, target, *merge_base);
+            let mut args = vec!["diff", "--stat=120", "--patch", "-M"];
+            args.extend(FLAGS);
+            args.push(range.as_str());
+            args.push("--");
+            if let Some(path) = path {
+                args.push(path.as_str());
             }
             read(root, &args)?
         }
@@ -619,11 +655,25 @@ pub fn action_args(action: &GitAction) -> Vec<Vec<String>> {
                 ResetMode::Soft => "--soft",
                 ResetMode::Mixed => "--mixed",
                 ResetMode::Hard => "--hard",
+                ResetMode::Keep => "--keep",
             },
             target,
         ])),
         GitAction::AddRemote { name, url } => one(owned(&["remote", "add", name, url])),
         GitAction::RemoveRemote(name) => one(owned(&["remote", "remove", name])),
+        GitAction::ApplyPatch {
+            cached, reverse, ..
+        } => {
+            let mut args = owned(&["apply", "--recount", "--whitespace=nowarn"]);
+            if *cached {
+                args.push("--cached".into());
+            }
+            if *reverse {
+                args.push("--reverse".into());
+            }
+            args.push("-".into());
+            one(args)
+        }
     }
 }
 
@@ -646,6 +696,7 @@ pub fn run(root: &Path, action: &GitAction, cancel: &AtomicBool) -> Result<Strin
     }
     let input = match action {
         GitAction::Commit { message, .. } => Some(message.as_str()),
+        GitAction::ApplyPatch { patch, .. } => Some(patch.as_str()),
         _ => None,
     };
     for args in action_args(action) {

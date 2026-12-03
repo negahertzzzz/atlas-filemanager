@@ -7,8 +7,8 @@ use crate::app::App as AtlasApp;
 use crate::ui::icons::AtlasIcon;
 use atlas_core::git::{self, DiffTarget, GitError};
 use atlas_model::git::{
-    ChangeKind, CommitFile, GitAction, GraphRow, GraphSpan, History, Overview, PullMode, RefKind,
-    RepoOperation, ResetMode,
+    BlameLine, ChangeKind, CommitFile, GitAction, GraphRow, GraphSpan, History, Overview, PullMode,
+    RefKind, RepoOperation, ResetMode,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -109,6 +109,40 @@ enum Selection {
     Stash(usize),
     Tag(String),
     Remote(String),
+    /// Who changed each line of a file, in the working tree or at `rev`.
+    Blame {
+        path: String,
+        rev: Option<String>,
+    },
+    /// The difference between two refs (since they diverged with `merge_base`).
+    Compare {
+        base: String,
+        target: String,
+        file: Option<String>,
+        merge_base: bool,
+    },
+}
+
+/// What a hunk or a choice of lines is done with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineOp {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// Actions after which the last undo still means the same thing.
+fn keeps_undo(action: &GitAction) -> bool {
+    matches!(
+        action,
+        GitAction::Stage(_)
+            | GitAction::StageAll
+            | GitAction::Unstage(_)
+            | GitAction::UnstageAll
+            | GitAction::Ignore(_)
+            | GitAction::Fetch { .. }
+            | GitAction::ApplyPatch { cached: true, .. }
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,6 +163,13 @@ struct Detail {
     message: String,
     files: Vec<CommitFile>,
     lines: DiffLines,
+    /// The diff as git printed it: hunks and lines are cut from it.
+    raw: Arc<String>,
+    /// Single hunks and lines of `raw` can be staged, unstaged or discarded.
+    split: bool,
+    blame: Arc<Vec<BlameLine>>,
+    /// Compare: commits only in the base, and only in the target.
+    counts: Option<(u32, u32)>,
     error: Option<String>,
 }
 
@@ -137,6 +178,10 @@ struct DetailData {
     message: String,
     files: Vec<CommitFile>,
     lines: Vec<(LineKind, SharedString)>,
+    raw: String,
+    split: bool,
+    blame: Vec<BlameLine>,
+    counts: Option<(u32, u32)>,
     error: Option<String>,
 }
 
@@ -342,6 +387,12 @@ pub(crate) struct GitPanel {
     history_path: Option<String>,
     list_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
+    /// How to take back the last action, with its label.
+    undo: Option<(String, git::Undo)>,
+    /// Diff lines chosen for staging, unstaging or discarding.
+    picked: Arc<HashSet<usize>>,
+    /// Where a Shift+click range starts.
+    pick_anchor: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -452,6 +503,9 @@ impl GitPanel {
             history_path: None,
             list_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
+            undo: None,
+            picked: Arc::default(),
+            pick_anchor: None,
             _subscriptions: subscriptions,
         };
         panel.reload(cx);
@@ -595,6 +649,7 @@ impl GitPanel {
             Selection::Stash(index) => o.stashes.iter().any(|s| s.index == *index),
             Selection::Tag(name) => o.tags.iter().any(|t| &t.name == name),
             Selection::Remote(name) => o.remotes.iter().any(|r| &r.name == name),
+            Selection::Blame { .. } | Selection::Compare { .. } => true,
         }
     }
 
@@ -610,9 +665,12 @@ impl GitPanel {
     fn load_detail(&mut self, cx: &mut Context<Self>) {
         self.detail_loads += 1;
         let generation = self.detail_loads;
+        self.picked = Arc::default();
+        self.pick_anchor = None;
         let Some(root) = self.root() else {
             return;
         };
+        let mut splittable = false;
         let target = match &self.selection {
             Selection::Change { staged, path } => {
                 let change = self
@@ -621,6 +679,7 @@ impl GitPanel {
                     .changes
                     .iter()
                     .find(|c| &c.path == path);
+                splittable = change.is_some_and(|c| !c.untracked() && !c.conflicted());
                 Some(if change.is_some_and(|c| c.untracked()) {
                     DiffTarget::Untracked(path.clone())
                 } else if *staged {
@@ -634,30 +693,75 @@ impl GitPanel {
                 path: file.clone(),
             }),
             Selection::Stash(index) => Some(DiffTarget::Stash(*index)),
+            Selection::Compare {
+                base,
+                target,
+                file,
+                merge_base,
+            } => Some(DiffTarget::Compare {
+                base: base.clone(),
+                target: target.clone(),
+                path: file.clone(),
+                merge_base: *merge_base,
+            }),
             _ => None,
         };
-        let Some(target) = target else {
+        let blame = match &self.selection {
+            Selection::Blame { path, rev } => Some((path.clone(), rev.clone())),
+            _ => None,
+        };
+        if target.is_none() && blame.is_none() {
             self.detail = Detail::default();
             return;
-        };
+        }
         self.detail.loading = true;
         let selection = self.selection.clone();
-        // Choosing a file of the same commit keeps its message and file list.
+        // Choosing a file of the same commit or comparison keeps its file list.
         let reuse = matches!(
-            (&selection, &target),
-            (Selection::Commit { file: Some(_), .. }, _)
+            &selection,
+            Selection::Commit { file: Some(_), .. } | Selection::Compare { file: Some(_), .. }
         ) && !self.detail.files.is_empty();
         Self::spawn_work(
             cx,
             move || {
                 let mut data = DetailData::default();
-                if let (Selection::Commit { id, .. }, false) = (&selection, reuse) {
-                    data.message = git::commit_message(&root, id).unwrap_or_default();
-                    data.files = git::commit_files(&root, id).unwrap_or_default();
+                match (&selection, reuse) {
+                    (Selection::Commit { id, .. }, false) => {
+                        data.message = git::commit_message(&root, id).unwrap_or_default();
+                        data.files = git::commit_files(&root, id).unwrap_or_default();
+                    }
+                    (
+                        Selection::Compare {
+                            base,
+                            target,
+                            merge_base,
+                            ..
+                        },
+                        false,
+                    ) => {
+                        match git::compare_files(&root, base, target, *merge_base) {
+                            Ok(files) => data.files = files,
+                            Err(error) => data.error = Some(error.to_string()),
+                        }
+                        data.counts = git::ahead_behind(&root, base, target).ok();
+                    }
+                    _ => {}
                 }
-                match git::diff(&root, &target) {
-                    Ok(text) => data.lines = diff_lines(&text),
-                    Err(error) => data.error = Some(error.to_string()),
+                if let Some((path, rev)) = blame {
+                    match git::blame(&root, &path, rev.as_deref()) {
+                        Ok(lines) => data.blame = lines,
+                        Err(error) => data.error = Some(error.to_string()),
+                    }
+                }
+                if let Some(target) = target {
+                    match git::diff(&root, &target) {
+                        Ok(text) => {
+                            data.split = splittable && git::can_split(&text);
+                            data.lines = diff_lines(&text);
+                            data.raw = text;
+                        }
+                        Err(error) => data.error = Some(error.to_string()),
+                    }
                 }
                 data
             },
@@ -665,19 +769,24 @@ impl GitPanel {
                 if panel.detail_loads != generation {
                     return;
                 }
-                let (message, files) = if reuse {
+                let (message, files, counts) = if reuse {
                     (
                         std::mem::take(&mut panel.detail.message),
                         std::mem::take(&mut panel.detail.files),
+                        panel.detail.counts,
                     )
                 } else {
-                    (data.message, data.files)
+                    (data.message, data.files, data.counts)
                 };
                 panel.detail = Detail {
                     loading: false,
                     message,
                     files,
                     lines: Arc::new(data.lines),
+                    raw: Arc::new(data.raw),
+                    split: data.split,
+                    blame: Arc::new(data.blame),
+                    counts,
                     error: data.error,
                 };
                 panel.diff_scroll = UniformListScrollHandle::new();
@@ -715,6 +824,7 @@ impl GitPanel {
                     rust_i18n::t!("git_confirm_remove_remote", name = name).into_owned()
                 }
                 GitAction::Push { .. } => tr("git_confirm_force_push"),
+                GitAction::ApplyPatch { .. } => tr("git_confirm_discard_lines"),
                 _ => tr("git_confirm_generic"),
             };
             self.prompt = None;
@@ -741,11 +851,28 @@ impl GitPanel {
         self.confirm = None;
         let committed = matches!(action, GitAction::Commit { .. });
         let init = matches!(action, GitAction::Init);
+        let deleted = self.deleted_ref(&action);
+        let keeps = keeps_undo(&action);
         Self::spawn_work(
             cx,
-            move || git::run(&root, &action, &cancel),
-            move |panel, result, cx| {
+            move || {
+                let before = git::head_state(&root);
+                let result = git::run(&root, &action, &cancel);
+                let undo = result.as_ref().ok().and_then(|_| {
+                    let deleted = deleted.as_ref().map(|(t, m)| (t.as_str(), m.as_str()));
+                    git::undo_for(&action, &before, &git::head_state(&root), deleted)
+                });
+                (result, undo)
+            },
+            move |panel, (result, undo), cx| {
                 panel.running = None;
+                if result.is_ok() {
+                    if let Some(undo) = undo {
+                        panel.undo = Some((label.clone(), undo));
+                    } else if !keeps {
+                        panel.undo = None;
+                    }
+                }
                 panel.message = Some(match result {
                     Ok(output) if output.trim().is_empty() => (
                         false,
@@ -776,6 +903,184 @@ impl GitPanel {
             },
         );
         cx.notify();
+    }
+
+    /// What a deleted branch or tag pointed at (and a tag's own message), so
+    /// its deletion can be undone.
+    fn deleted_ref(&self, action: &GitAction) -> Option<(String, String)> {
+        match action {
+            GitAction::DeleteBranch { name, .. } => self
+                .overview
+                .branches
+                .iter()
+                .find(|b| !b.remote && &b.name == name)
+                .map(|b| (b.target.clone(), String::new())),
+            GitAction::DeleteTag(name) => {
+                self.overview
+                    .tags
+                    .iter()
+                    .find(|t| &t.name == name)
+                    .map(|t| {
+                        let message = if t.annotated {
+                            t.message.clone()
+                        } else {
+                            String::new()
+                        };
+                        (t.target.clone(), message)
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    /// Take back the last action (a commit, a switch, a merge…).
+    fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(root) = self.root() else {
+            return;
+        };
+        let Some((label, undo)) = self.undo.take() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shown = rust_i18n::t!("git_undoing", action = label.as_str()).into_owned();
+        self.running = Some((shown, cancel.clone(), false));
+        self.message = None;
+        self.confirm = None;
+        Self::spawn_work(
+            cx,
+            move || git::run_undo(&root, &undo, &cancel),
+            move |panel, result, cx| {
+                panel.running = None;
+                panel.message = Some(match result {
+                    Ok(_) => (
+                        false,
+                        rust_i18n::t!("git_undone", action = label.as_str()).into_owned(),
+                    ),
+                    Err(GitError::Moved) => (true, tr("git_undo_moved")),
+                    Err(GitError::Cancelled) => (false, tr("git_cancelled")),
+                    Err(error) => (true, error.to_string()),
+                });
+                panel.after_change(cx);
+            },
+        );
+        cx.notify();
+    }
+
+    /// The diff lines of the hunk whose header is line `header`.
+    fn hunk_body(&self, header: usize) -> std::ops::Range<usize> {
+        let lines = &self.detail.lines;
+        let end = lines
+            .iter()
+            .enumerate()
+            .skip(header + 1)
+            .find(|(_, (kind, _))| matches!(kind, LineKind::Hunk | LineKind::Header))
+            .map_or(lines.len(), |(i, _)| i);
+        header + 1..end
+    }
+
+    fn apply_lines(&mut self, op: LineOp, chosen: &dyn Fn(usize) -> bool, cx: &mut Context<Self>) {
+        if !self.detail.split || self.busy() {
+            return;
+        }
+        let reverse = op != LineOp::Stage;
+        let Some(patch) = git::partial_patch(&self.detail.raw, chosen, reverse) else {
+            return;
+        };
+        self.picked = Arc::default();
+        self.pick_anchor = None;
+        self.request(
+            GitAction::ApplyPatch {
+                patch,
+                cached: op != LineOp::Discard,
+                reverse,
+            },
+            cx,
+        );
+    }
+
+    fn apply_hunk(&mut self, header: usize, op: LineOp, cx: &mut Context<Self>) {
+        let body = self.hunk_body(header);
+        self.apply_lines(op, &|i| body.contains(&i), cx);
+    }
+
+    fn apply_picked(&mut self, op: LineOp, cx: &mut Context<Self>) {
+        let picked = self.picked.clone();
+        self.apply_lines(op, &|i| picked.contains(&i), cx);
+    }
+
+    /// Choose or drop a `+` / `-` line; with `range`, every one up to the last choice.
+    fn pick_line(&mut self, index: usize, range: bool, cx: &mut Context<Self>) {
+        let lines = self.detail.lines.clone();
+        let change = |i: usize| matches!(lines.get(i), Some((LineKind::Add | LineKind::Remove, _)));
+        if !self.detail.split || !change(index) {
+            return;
+        }
+        let mut picked = (*self.picked).clone();
+        match (range, self.pick_anchor) {
+            (true, Some(anchor)) => {
+                let (from, to) = (anchor.min(index), anchor.max(index));
+                picked.extend((from..=to).filter(|&i| change(i)));
+            }
+            _ => {
+                if !picked.remove(&index) {
+                    picked.insert(index);
+                }
+                self.pick_anchor = Some(index);
+            }
+        }
+        self.picked = Arc::new(picked);
+        cx.notify();
+    }
+
+    fn clear_picks(&mut self, cx: &mut Context<Self>) {
+        self.picked = Arc::default();
+        self.pick_anchor = None;
+        cx.notify();
+    }
+
+    /// A blamed line's commit, in the file's history.
+    fn open_blame_commit(&mut self, id: String, path: String, cx: &mut Context<Self>) {
+        self.show_file_history(path.clone(), cx);
+        self.select(
+            Selection::Commit {
+                id,
+                file: Some(path),
+            },
+            cx,
+        );
+    }
+
+    /// The branch HEAD is on, or `HEAD` when detached.
+    fn current_ref(&self) -> String {
+        self.overview
+            .status
+            .head
+            .branch
+            .clone()
+            .unwrap_or_else(|| "HEAD".to_owned())
+    }
+
+    /// Ctrl+click on a second commit: what changed from the older to the newer.
+    fn compare_commits(&mut self, first: &str, second: &str, cx: &mut Context<Self>) {
+        let position = |id: &str| self.history.commits.iter().position(|c| c.id == id);
+        // History lists newest first: the larger index is the older commit.
+        let (base, target) = if position(first) > position(second) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        self.select(
+            Selection::Compare {
+                base: base.to_owned(),
+                target: target.to_owned(),
+                file: None,
+                merge_base: false,
+            },
+            cx,
+        );
     }
 
     /// Reload after an action and let the panes' branch chips catch up.
@@ -1213,5 +1518,50 @@ impl GitPanel {
             app.navigate(tile, folder);
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Picked rows are indexes into `split('\n')` of the raw diff: the rows
+    /// shown must line up with them one for one, CRLF lines included.
+    #[::core::prelude::v1::test]
+    fn shown_rows_line_up_with_patch_lines() {
+        let raw = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+c\tx\r\n\\ No newline at end of file\n";
+        let shown = diff_lines(raw);
+        let pieces: Vec<&str> = raw.split('\n').collect();
+        assert_eq!(shown.len(), pieces.len() - 1);
+        for (i, (kind, _)) in shown.iter().enumerate() {
+            let first = pieces[i].as_bytes().first();
+            match kind {
+                LineKind::Add => assert_eq!(first, Some(&b'+')),
+                LineKind::Remove => assert_eq!(first, Some(&b'-')),
+                _ => {}
+            }
+        }
+        let plus = shown.iter().position(|(k, _)| *k == LineKind::Add).unwrap();
+        let patch = git::partial_patch(raw, &|i| i == plus, false).unwrap();
+        assert!(patch.contains("\n b\r\n+c\tx\r\n"), "{patch}");
+    }
+
+    #[::core::prelude::v1::test]
+    fn index_only_actions_keep_the_undo() {
+        assert!(keeps_undo(&GitAction::StageAll));
+        assert!(keeps_undo(&GitAction::ApplyPatch {
+            patch: String::new(),
+            cached: true,
+            reverse: false
+        }));
+        assert!(!keeps_undo(&GitAction::ApplyPatch {
+            patch: String::new(),
+            cached: false,
+            reverse: true
+        }));
+        assert!(!keeps_undo(&GitAction::Commit {
+            message: String::new(),
+            amend: false
+        }));
     }
 }

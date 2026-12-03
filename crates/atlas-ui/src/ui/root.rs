@@ -652,9 +652,15 @@ impl Render for App {
             && !crate::perf::skip_inspector())
         .then(|| {
             crate::perf::count("render.inspector");
-            // The grab zone lives outside the clipped panel shell and reaches
-            // well into the dock, so the edge is easy to hit.
+            // The grab zone lives outside the clipped panel shell and covers the
+            // gutter, not the pane next to it: the pane's scrollbar sits right
+            // there and must stay draggable.
             let accent = cx.theme().accent;
+            let gap = if windows_flush {
+                0.0
+            } else {
+                crate::ui::dock::GUTTER
+            };
             let resizing = self.inspector_resize.is_some();
             let resize_handle =
                 (preview_visible && !preview_expanded && !preview_closing).then(|| {
@@ -663,9 +669,9 @@ impl Render for App {
                         .accessibility_id("inspector-resize-handle")
                         .role(gpui::Role::Splitter)
                         .absolute()
-                        .left(-px(14.0))
+                        .left(-px(gap + 1.0))
                         .top_0()
-                        .w(px(20.0))
+                        .w(px(gap + 7.0))
                         .h_full()
                         .group("inspector-resize")
                         .cursor_col_resize()
@@ -683,7 +689,7 @@ impl Render for App {
                         .child(
                             div()
                                 .absolute()
-                                .left(px(13.0))
+                                .left(px(gap))
                                 .top_0()
                                 .w(px(2.0))
                                 .h_full()

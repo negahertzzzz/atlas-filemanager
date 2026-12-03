@@ -236,7 +236,7 @@ fn graph_cell(row: Option<&GraphRow>, lanes: u16, palette: [Hsla; 8]) -> AnyElem
 }
 
 impl GitPanel {
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         self.running.is_some()
     }
 
@@ -402,6 +402,22 @@ impl GitPanel {
                     })),
             )
             .child(more)
+            .child({
+                let tip = match &self.undo {
+                    Some((label, _)) => {
+                        rust_i18n::t!("git_undo_tip", action = label.as_str()).into_owned()
+                    }
+                    None => tr("git_undo_none"),
+                };
+                Button::new("git-undo")
+                    .ghost()
+                    .small()
+                    .icon(icon(AtlasIcon::ArrowCounterClockwise))
+                    .label(tr("git_undo"))
+                    .tooltip(tip)
+                    .disabled(busy || self.undo.is_none())
+                    .on_click(cx.listener(|p, _, _, cx| p.undo_last(cx)))
+            })
             .child(
                 Button::new("git-refresh")
                     .ghost()
@@ -552,9 +568,11 @@ impl GitPanel {
             .border_color(c.border.opacity(0.5))
             .child(crate::ui::text_input::bordered(&self.commit_input))
             .child(
+                // Wraps instead of spilling over the diff when the column is narrow.
                 h_flex()
                     .gap_2()
                     .items_center()
+                    .flex_wrap()
                     .child(
                         Checkbox::new("git-amend")
                             .label(tr("git_amend"))
@@ -595,9 +613,15 @@ impl GitPanel {
                         )
                         .ghost()
                         .disabled(busy || staged == 0),
-                    )
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
                     .child(
                         Button::new("git-commit")
+                            .flex_1()
+                            .min_w_0()
                             .primary()
                             .small()
                             .icon(icon(AtlasIcon::Check))
@@ -1045,7 +1069,11 @@ impl GitPanel {
         let Some(commit) = this.history.commits.get(index) else {
             return div().into_any_element();
         };
-        let selected = matches!(&this.selection, Selection::Commit { id, .. } if *id == commit.id);
+        let selected = match &this.selection {
+            Selection::Commit { id, .. } => *id == commit.id,
+            Selection::Compare { base, target, .. } => *base == commit.id || *target == commit.id,
+            _ => false,
+        };
         let id = commit.id.clone();
         let weak = panel.downgrade();
         h_flex()
@@ -1058,8 +1086,18 @@ impl GitPanel {
             .cursor_pointer()
             .when(selected, |d| d.bg(c.fg.opacity(0.08)))
             .hover(|s| s.bg(c.fg.opacity(0.05)))
-            .on_click(move |_, _, cx| {
+            .on_click(move |event: &ClickEvent, _, cx| {
+                let compare = event.modifiers().secondary();
                 let _ = weak.update(cx, |p, cx| {
+                    if compare {
+                        if let Selection::Commit { id: other, .. } = &p.selection {
+                            if *other != id {
+                                let other = other.clone();
+                                p.compare_commits(&other, &id, cx);
+                                return;
+                            }
+                        }
+                    }
                     p.select(
                         Selection::Commit {
                             id: id.clone(),
@@ -1526,7 +1564,7 @@ impl GitPanel {
 
     // ── Right column ───────────────────────────────────────────────────────
 
-    fn diff_view(&self, c: &Colors) -> AnyElement {
+    fn diff_view(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         if let Some(error) = &self.detail.error {
             return centered(div().text_sm().text_color(c.danger).child(error.clone()));
         }
@@ -1544,7 +1582,17 @@ impl GitPanel {
         }
         let lines = self.detail.lines.clone();
         let c = *c;
-        uniform_list("git-diff", lines.len(), move |range, _, _| {
+        // Hunks and lines of a working-tree or index change can be picked.
+        let ops: &[LineOp] = match (&self.selection, self.detail.split && !self.busy()) {
+            (Selection::Change { staged: false, .. }, true) => &[LineOp::Stage, LineOp::Discard],
+            (Selection::Change { staged: true, .. }, true) => &[LineOp::Unstage],
+            _ => &[],
+        };
+        let ops = ops.to_vec();
+        let picked = self.picked.clone();
+        let weak = cx.entity().downgrade();
+        let list_ops = ops.clone();
+        let list = uniform_list("git-diff", lines.len(), move |range, _, _| {
             range
                 .map(|i| {
                     let (kind, text) = &lines[i];
@@ -1556,16 +1604,71 @@ impl GitPanel {
                         LineKind::Meta => (transparent_black(), c.muted),
                         LineKind::Context => (transparent_black(), c.fg.opacity(0.85)),
                     };
-                    div()
+                    let change = matches!(kind, LineKind::Add | LineKind::Remove);
+                    let chosen = picked.contains(&i);
+                    let row = h_flex()
+                        .id(("git-dl", i))
                         .w_full()
                         .h(rem_px(18.))
                         .px_2()
+                        .gap_2()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .bg(bg)
                         .text_color(color)
-                        .child(text.clone())
-                        .into_any_element()
+                        .border_l_2()
+                        .border_color(if chosen {
+                            c.primary
+                        } else {
+                            transparent_black()
+                        })
+                        .when(chosen, |d| d.bg(c.primary.opacity(0.22)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(text.clone()),
+                        );
+                    if list_ops.is_empty() {
+                        return row.into_any_element();
+                    }
+                    if change {
+                        let weak = weak.clone();
+                        return row
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c.primary.opacity(0.12)))
+                            .on_click(move |event: &ClickEvent, _, cx| {
+                                let range = event.modifiers().shift;
+                                let _ = weak.update(cx, |p, cx| p.pick_line(i, range, cx));
+                            })
+                            .into_any_element();
+                    }
+                    if *kind != LineKind::Hunk {
+                        return row.into_any_element();
+                    }
+                    row.children(list_ops.iter().map(|&op| {
+                        let weak = weak.clone();
+                        let (key, tint) = match op {
+                            LineOp::Stage => ("git_stage_hunk", c.primary),
+                            LineOp::Unstage => ("git_unstage_hunk", c.primary),
+                            LineOp::Discard => ("git_discard_hunk", c.danger),
+                        };
+                        div()
+                            .id(SharedString::from(format!("git-hunk-{key}-{i}")))
+                            .flex_none()
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .font_family(".SystemUIFont")
+                            .text_color(tint)
+                            .hover(|s| s.bg(tint.opacity(0.15)))
+                            .child(tr(key))
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |p, cx| p.apply_hunk(i, op, cx));
+                            })
+                    }))
+                    .into_any_element()
                 })
                 .collect()
         })
@@ -1573,8 +1676,354 @@ impl GitPanel {
         .flex_1()
         .min_h_0()
         .font_family("Geist Mono")
+        .text_xs();
+        if ops.is_empty() {
+            return list.into_any_element();
+        }
+        // The lines picked so far, and what to do with them.
+        let count = self.picked.len();
+        let mut bar = h_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .items_center()
+            .flex_wrap()
+            .border_b_1()
+            .border_color(c.border.opacity(0.5))
+            .text_xs();
+        if count == 0 {
+            bar = bar.child(div().text_color(c.muted).child(tr("git_pick_lines_hint")));
+        } else {
+            bar = bar.child(
+                div()
+                    .text_color(c.fg)
+                    .child(rust_i18n::t!("git_lines_picked", count = count).into_owned()),
+            );
+            for op in ops {
+                let (id, key) = match op {
+                    LineOp::Stage => ("git-lines-stage", "git_stage_lines"),
+                    LineOp::Unstage => ("git-lines-unstage", "git_unstage_lines"),
+                    LineOp::Discard => ("git-lines-discard", "git_discard_lines"),
+                };
+                let button = Button::new(id)
+                    .xsmall()
+                    .label(tr(key))
+                    .on_click(cx.listener(move |p, _, _, cx| p.apply_picked(op, cx)));
+                bar = bar.child(if op == LineOp::Discard {
+                    button.danger()
+                } else {
+                    button.primary()
+                });
+            }
+            bar = bar.child(
+                Button::new("git-lines-clear")
+                    .xsmall()
+                    .ghost()
+                    .label(tr("git_clear_selection"))
+                    .on_click(cx.listener(|p, _, _, cx| p.clear_picks(cx))),
+            );
+        }
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(bar)
+            .child(list)
+            .into_any_element()
+    }
+
+    /// Who last changed each line; consecutive lines of one commit share a label.
+    fn blame_view(&self, path: &str, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(error) = &self.detail.error {
+            return centered(div().text_sm().text_color(c.danger).child(error.clone()));
+        }
+        if self.detail.blame.is_empty() {
+            return centered(
+                div()
+                    .text_sm()
+                    .text_color(c.muted)
+                    .child(if self.detail.loading {
+                        tr("git_loading")
+                    } else {
+                        tr("git_no_diff")
+                    }),
+            );
+        }
+        let lines = self.detail.blame.clone();
+        let c = *c;
+        let weak = cx.entity().downgrade();
+        let fallback = path.to_owned();
+        uniform_list("git-blame", lines.len(), move |range, _, _| {
+            range
+                .map(|i| {
+                    let line = &lines[i];
+                    let first = i == 0 || lines[i - 1].id != line.id;
+                    let label = if !first {
+                        String::new()
+                    } else if line.uncommitted() {
+                        tr("git_blame_uncommitted")
+                    } else {
+                        format!(
+                            "{} {} · {}",
+                            &line.id[..7.min(line.id.len())],
+                            line.author,
+                            date(line.time)
+                        )
+                    };
+                    let row = h_flex()
+                        .id(("git-bl", i))
+                        .w_full()
+                        .h(rem_px(18.))
+                        .gap_2()
+                        .px_2()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .when(first && i > 0, |d| {
+                            d.border_t_1().border_color(c.border.opacity(0.4))
+                        })
+                        .child(
+                            div()
+                                .w(rem_px(230.))
+                                .flex_none()
+                                .overflow_hidden()
+                                .font_family(".SystemUIFont")
+                                .text_color(c.muted)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .w(rem_px(36.))
+                                .flex_none()
+                                .text_right()
+                                .text_color(c.muted.opacity(0.7))
+                                .child(line.line.to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(line.text.clone()),
+                        );
+                    if line.uncommitted() {
+                        return row.into_any_element();
+                    }
+                    let weak = weak.clone();
+                    let id = line.id.clone();
+                    let file = if line.file.is_empty() {
+                        fallback.clone()
+                    } else {
+                        line.file.clone()
+                    };
+                    row.cursor_pointer()
+                        .hover(|s| s.bg(c.fg.opacity(0.05)))
+                        .tooltip({
+                            let summary = line.summary.clone();
+                            move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(summary.clone()).build(w, cx)
+                            }
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |p, cx| {
+                                p.open_blame_commit(id.clone(), file.clone(), cx)
+                            });
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        })
+        .flex_1()
+        .min_h_0()
+        .font_family("Geist Mono")
         .text_xs()
         .into_any_element()
+    }
+
+    /// The files of a commit or a comparison; picking one shows only its diff.
+    fn file_list(
+        &self,
+        file: Option<&str>,
+        pick: impl Fn(Option<String>) -> Selection + Clone + 'static,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut files = v_flex()
+            .id("git-c-files")
+            .max_h(rem_px(150.))
+            .overflow_y_scroll()
+            .gap_0p5();
+        let all = pick.clone();
+        files = files.child(
+            div()
+                .id("git-c-all")
+                .px_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .when(file.is_none(), |d| d.bg(c.fg.opacity(0.08)))
+                .hover(|s| s.bg(c.fg.opacity(0.05)))
+                .child(rust_i18n::t!("git_all_files", count = self.detail.files.len()).into_owned())
+                .on_click(cx.listener(move |p, _, _, cx| p.select(all(None), cx))),
+        );
+        for (i, entry) in self.detail.files.iter().enumerate() {
+            let selected = file == Some(entry.path.as_str());
+            let path = entry.path.clone();
+            let pick = pick.clone();
+            files = files.child(
+                h_flex()
+                    .id(("git-c-file", i))
+                    .px_2()
+                    .gap_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(c.fg.opacity(0.08)))
+                    .hover(|s| s.bg(c.fg.opacity(0.05)))
+                    .child(badge(entry.kind.letter(), kind_color(entry.kind, c)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .child(match &entry.original {
+                                Some(original) => format!("{original} → {}", entry.path),
+                                None => entry.path.clone(),
+                            }),
+                    )
+                    .on_click(
+                        cx.listener(move |p, _, _, cx| p.select(pick(Some(path.clone())), cx)),
+                    ),
+            );
+        }
+        files
+    }
+
+    fn blame_detail(
+        &self,
+        path: &str,
+        rev: Option<&str>,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let subtitle = match rev {
+            Some(rev) => rust_i18n::t!("git_blame_at", rev = &rev[..7.min(rev.len())]).into_owned(),
+            None => tr("git_blame_working_tree"),
+        };
+        let history_path = path.to_owned();
+        let top = v_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(c.border.opacity(0.5))
+            .child(Self::detail_header(
+                rust_i18n::t!("git_blame_title", path = path).into_owned(),
+                subtitle,
+                c,
+            ))
+            .child(
+                h_flex().gap_2().child(
+                    Button::new("git-bl-history")
+                        .ghost()
+                        .small()
+                        .icon(icon(AtlasIcon::ClockCounterClockwise))
+                        .label(tr("git_file_history"))
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.show_file_history(history_path.clone(), cx)
+                        })),
+                ),
+            );
+        v_flex()
+            .size_full()
+            .child(top)
+            .child(self.blame_view(path, c, cx))
+            .into_any_element()
+    }
+
+    fn compare_detail(
+        &self,
+        base: &str,
+        target: &str,
+        file: Option<&str>,
+        merge_base: bool,
+        c: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Commit ids are long; branch and tag names stay as they are.
+        let short = |name: &str| {
+            if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                name[..7].to_owned()
+            } else {
+                name.to_owned()
+            }
+        };
+        let (base_name, target_name) = (short(base), short(target));
+        let subtitle = match self.detail.counts {
+            Some((only_base, only_target)) => rust_i18n::t!(
+                "git_compare_counts",
+                target = target_name.as_str(),
+                ahead = only_target,
+                base = base_name.as_str(),
+                behind = only_base
+            )
+            .into_owned(),
+            None => String::new(),
+        };
+        let make = |base: &str, target: &str, merge_base: bool| {
+            let (base, target) = (base.to_owned(), target.to_owned());
+            move |file: Option<String>| Selection::Compare {
+                base: base.clone(),
+                target: target.clone(),
+                file,
+                merge_base,
+            }
+        };
+        let swap = make(target, base, merge_base);
+        let toggle = make(base, target, !merge_base);
+        let actions = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("git-cmp-swap")
+                    .small()
+                    .icon(icon(AtlasIcon::ArrowsLeftRight))
+                    .label(tr("git_compare_swap"))
+                    .on_click(cx.listener(move |p, _, _, cx| p.select(swap(None), cx))),
+            )
+            .child(
+                Button::new("git-cmp-mode")
+                    .small()
+                    .ghost()
+                    .label(tr(if merge_base {
+                        "git_compare_tree"
+                    } else {
+                        "git_compare_since_fork"
+                    }))
+                    .tooltip(tr(if merge_base {
+                        "git_compare_since_fork_on"
+                    } else {
+                        "git_compare_tree_on"
+                    }))
+                    .on_click(cx.listener(move |p, _, _, cx| p.select(toggle(None), cx))),
+            );
+        let top = v_flex()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(c.border.opacity(0.5))
+            .child(Self::detail_header(
+                format!("{base_name}  →  {target_name}"),
+                subtitle,
+                c,
+            ))
+            .child(actions)
+            .child(self.file_list(file, make(base, target, merge_base), c, cx));
+        v_flex()
+            .size_full()
+            .child(top)
+            .child(self.diff_view(c, cx))
+            .into_any_element()
     }
 
     fn detail_header(title: String, subtitle: String, c: &Colors) -> Div {
@@ -1705,6 +2154,25 @@ impl GitPanel {
                         .ghost(),
                     );
                 } else {
+                    if change.staged != Some(ChangeKind::Added) {
+                        let blame_path = path.clone();
+                        actions = actions.child(
+                            Button::new("git-d-blame")
+                                .ghost()
+                                .small()
+                                .icon(icon(AtlasIcon::Eye))
+                                .label(tr("git_blame"))
+                                .on_click(cx.listener(move |p, _, _, cx| {
+                                    p.select(
+                                        Selection::Blame {
+                                            path: blame_path.clone(),
+                                            rev: None,
+                                        },
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
                     let history_path = path.clone();
                     actions = actions.child(
                         Button::new("git-d-history")
@@ -1729,10 +2197,17 @@ impl GitPanel {
                         top.child(Self::detail_header(path.clone(), subtitle, c))
                             .child(actions),
                     )
-                    .child(self.diff_view(c))
+                    .child(self.diff_view(c, cx))
                     .into_any_element()
             }
             Selection::Commit { id, file } => self.commit_detail(&id, file.as_deref(), c, cx),
+            Selection::Blame { path, rev } => self.blame_detail(&path, rev.as_deref(), c, cx),
+            Selection::Compare {
+                base,
+                target,
+                file,
+                merge_base,
+            } => self.compare_detail(&base, &target, file.as_deref(), merge_base, c, cx),
             Selection::Branch(name) => {
                 let Some(branch) = self
                     .overview
@@ -1792,7 +2267,7 @@ impl GitPanel {
                         ))
                         .child(actions),
                     )
-                    .child(self.diff_view(c))
+                    .child(self.diff_view(c, cx))
                     .into_any_element()
             }
             Selection::Tag(name) => {
@@ -1817,6 +2292,25 @@ impl GitPanel {
                         cx,
                     ));
                 }
+                let (base, target) = (self.current_ref(), tag.name.clone());
+                actions = actions.child(
+                    Button::new("git-t-compare")
+                        .ghost()
+                        .small()
+                        .icon(icon(AtlasIcon::ArrowsLeftRight))
+                        .label(tr("git_compare_with_current"))
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.select(
+                                Selection::Compare {
+                                    base: base.clone(),
+                                    target: target.clone(),
+                                    file: None,
+                                    merge_base: false,
+                                },
+                                cx,
+                            );
+                        })),
+                );
                 actions = actions.child(
                     self.action_button(
                         "git-t-delete",
@@ -2089,6 +2583,27 @@ impl GitPanel {
                     }
                 })),
         );
+        if !branch.current {
+            let (base, target) = (self.current_ref(), name.clone());
+            actions = actions.child(
+                Button::new("git-b-compare")
+                    .ghost()
+                    .small()
+                    .icon(icon(AtlasIcon::ArrowsLeftRight))
+                    .label(tr("git_compare_with_current"))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.select(
+                            Selection::Compare {
+                                base: base.clone(),
+                                target: target.clone(),
+                                file: None,
+                                merge_base: true,
+                            },
+                            cx,
+                        );
+                    })),
+            );
+        }
         let copy_name = name.clone();
         actions = actions.child(
             Button::new("git-b-copy")
@@ -2168,6 +2683,30 @@ impl GitPanel {
                 .label(tr("git_file_history"))
                 .on_click(cx.listener(move |p, _, _, cx| p.show_file_history(path.clone(), cx)))
         });
+        let deleted_here = file.is_some_and(|path| {
+            self.detail
+                .files
+                .iter()
+                .any(|f| f.path == path && f.kind == ChangeKind::Deleted)
+        });
+        let blame_here = file.filter(|_| !deleted_here).map(|path| {
+            let path = path.to_owned();
+            let rev = commit.id.clone();
+            Button::new("git-c-blame")
+                .ghost()
+                .small()
+                .icon(icon(AtlasIcon::Eye))
+                .label(tr("git_blame_here"))
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    p.select(
+                        Selection::Blame {
+                            path: path.clone(),
+                            rev: Some(rev.clone()),
+                        },
+                        cx,
+                    );
+                }))
+        });
         let actions = h_flex()
             .gap_2()
             .flex_wrap()
@@ -2238,7 +2777,8 @@ impl GitPanel {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()));
                     }),
             )
-            .children(file_history);
+            .children(file_history)
+            .children(blame_here);
         let subtitle = format!(
             "{} · {} <{}> · {}",
             commit.short_id(),
@@ -2250,71 +2790,16 @@ impl GitPanel {
             Some((title, body)) => (title.to_owned(), body.trim().to_owned()),
             None => (message.clone(), String::new()),
         };
-        let mut files = v_flex()
-            .id("git-c-files")
-            .max_h(rem_px(150.))
-            .overflow_y_scroll()
-            .gap_0p5();
-        let selected_all = file.is_none();
         let commit_id = commit.id.clone();
-        files = files.child(
-            div()
-                .id("git-c-all")
-                .px_2()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_xs()
-                .when(selected_all, |d| d.bg(c.fg.opacity(0.08)))
-                .hover(|s| s.bg(c.fg.opacity(0.05)))
-                .child(rust_i18n::t!("git_all_files", count = self.detail.files.len()).into_owned())
-                .on_click(cx.listener({
-                    let id = commit_id.clone();
-                    move |p, _, _, cx| {
-                        p.select(
-                            Selection::Commit {
-                                id: id.clone(),
-                                file: None,
-                            },
-                            cx,
-                        )
-                    }
-                })),
+        let files = self.file_list(
+            file,
+            move |file| Selection::Commit {
+                id: commit_id.clone(),
+                file,
+            },
+            c,
+            cx,
         );
-        for (i, entry) in self.detail.files.iter().enumerate() {
-            let selected = file == Some(entry.path.as_str());
-            let path = entry.path.clone();
-            let id = commit_id.clone();
-            files = files.child(
-                h_flex()
-                    .id(("git-c-file", i))
-                    .px_2()
-                    .gap_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(c.fg.opacity(0.08)))
-                    .hover(|s| s.bg(c.fg.opacity(0.05)))
-                    .child(badge(entry.kind.letter(), kind_color(entry.kind, c)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .child(match &entry.original {
-                                Some(original) => format!("{original} → {}", entry.path),
-                                None => entry.path.clone(),
-                            }),
-                    )
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.select(
-                            Selection::Commit {
-                                id: id.clone(),
-                                file: Some(path.clone()),
-                            },
-                            cx,
-                        );
-                    })),
-            );
-        }
         let top = v_flex()
             .gap_2()
             .px_4()
@@ -2342,11 +2827,17 @@ impl GitPanel {
                 )
             })
             .child(actions)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted)
+                    .child(tr("git_compare_hint")),
+            )
             .child(files);
         v_flex()
             .size_full()
             .child(top)
-            .child(self.diff_view(c))
+            .child(self.diff_view(c, cx))
             .into_any_element()
     }
 
@@ -2583,6 +3074,8 @@ impl Render for GitPanel {
                         .w(relative(left_share))
                         .h_full()
                         .flex_none()
+                        .min_w_0()
+                        .overflow_hidden()
                         .border_r_1()
                         .border_color(c.border.opacity(0.5))
                         .child(left),

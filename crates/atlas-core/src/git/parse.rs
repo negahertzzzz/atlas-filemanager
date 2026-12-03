@@ -238,9 +238,12 @@ pub(crate) fn tags(output: &str) -> Vec<Tag> {
             let name = f.next().filter(|n| !n.is_empty())?.to_owned();
             let object = f.next().unwrap_or("");
             // Annotated tags point at a tag object; `*objectname` is the commit.
-            let peeled = f.next().filter(|p| !p.is_empty()).unwrap_or(object);
+            let peeled = f.next().filter(|p| !p.is_empty());
+            let annotated = peeled.is_some();
+            let peeled = peeled.unwrap_or(object);
             Some(Tag {
                 name,
+                annotated,
                 target: peeled.to_owned(),
                 time: f.next().and_then(|t| t.parse().ok()).unwrap_or(0),
                 message: f.next().unwrap_or("").trim_end().to_owned(),

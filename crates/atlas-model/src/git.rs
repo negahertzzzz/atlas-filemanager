@@ -201,6 +201,8 @@ pub struct Tag {
     pub target: String,
     pub time: i64,
     pub message: String,
+    /// An annotated tag (its own message); a lightweight one shows the commit's.
+    pub annotated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +234,30 @@ pub enum ResetMode {
     Soft,
     Mixed,
     Hard,
+    /// Like hard, but refuses when a file with local changes would be touched.
+    Keep,
+}
+
+/// One line of `git blame`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// Full commit id; all zeros for a line not committed yet.
+    pub id: String,
+    pub author: String,
+    /// Author date, seconds since the Unix epoch.
+    pub time: i64,
+    pub summary: String,
+    /// The file's path in that commit (it may have been renamed since).
+    pub file: String,
+    /// 1-based line number in the file as shown.
+    pub line: u32,
+    pub text: String,
+}
+
+impl BlameLine {
+    pub fn uncommitted(&self) -> bool {
+        self.id.bytes().all(|b| b == b'0')
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,6 +365,13 @@ pub enum GitAction {
         url: String,
     },
     RemoveRemote(String),
+    /// `git apply` a patch: some hunks or lines of a file. `cached` applies it
+    /// to the index (stage / unstage), otherwise to the working tree (discard).
+    ApplyPatch {
+        patch: String,
+        cached: bool,
+        reverse: bool,
+    },
 }
 
 impl GitAction {
@@ -369,6 +402,7 @@ impl GitAction {
                     mode: ResetMode::Hard,
                     ..
                 }
+                | Self::ApplyPatch { cached: false, .. }
                 | Self::Push {
                     force_with_lease: true,
                     ..
